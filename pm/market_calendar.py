@@ -133,3 +133,21 @@ def last_session_close(dt: datetime) -> datetime | None:
                     return candidate
         d -= timedelta(days=1)
     return None
+
+
+def next_session_start(dt: datetime) -> datetime | None:
+    """First session start strictly after ``dt`` (PKT), or None if the search reaches
+    a day in an unverified year (or finds nothing within 14 days)."""
+    local = _to_pkt(dt)
+    d = local.date()
+    for _ in range(14):
+        kind = _day_kind(d)
+        if kind == "unverified":
+            return None
+        if kind == "trading":
+            for start, _end in _sessions(d):
+                candidate = datetime.combine(d, start, tzinfo=PKT)
+                if candidate > local:
+                    return candidate
+        d += timedelta(days=1)
+    return None

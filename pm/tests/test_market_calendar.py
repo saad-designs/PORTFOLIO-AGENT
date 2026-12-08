@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+﻿from datetime import date, datetime, timezone
 
 import pytest
 
@@ -110,3 +110,12 @@ def test_bad_holiday_file(tmp_path, content):
     with pytest.raises(CalendarDataError, match="h.json"):
         market_calendar._load(p)
     market_calendar._reset_cache()
+
+def test_next_session_start():
+    from pm.market_calendar import next_session_start
+
+    assert next_session_start(pkt(2026, 11, 23, 9, 0)) == pkt(2026, 11, 23, 9, 32)
+    assert next_session_start(pkt(2026, 11, 27, 12, 5)) == pkt(2026, 11, 27, 14, 32)  # Friday
+    assert next_session_start(pkt(2026, 11, 27, 17, 0)) == pkt(2026, 11, 30, 9, 32)  # weekend skip
+    assert next_session_start(pkt(2026, 11, 23, 9, 32)) == pkt(2026, 11, 24, 9, 32)  # strictly after
+    assert next_session_start(pkt(2035, 3, 5, 9, 0)) is None  # unverified year

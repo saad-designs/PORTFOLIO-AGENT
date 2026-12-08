@@ -302,3 +302,129 @@ async def test_run_forever_survives_bad_cycle(monkeypatch):
         await h.engine.run_forever()
     assert calls["n"] == 2
     assert sleeps == [20, 20]
+
+
+MON_PRE = datetime(2026, 12, 7, 9, 0, tzinfo=PKT)  # Monday 09:00
+FRI_1205 = datetime(2026, 12, 11, 12, 5, tzinfo=PKT)
+
+
+def _walk_sleeps(h, until):
+    """Advance the fake clock by each scheduled sleep; return wake times up to `until`."""
+    wakes = []
+    while h.clock.now < until:
+        h.clock.now += timedelta(seconds=h.engine.interval_seconds())
+        wakes.append(h.clock.now)
+    return wakes
+
+
+def test_sleep_wakes_at_monday_open():
+    h = Harness(now=MON_PRE)
+    assert h.engine.interval_seconds() <= 32 * 60 + 1
+    wakes = _walk_sleeps(h, datetime(2026, 12, 7, 9, 32, tzinfo=PKT))
+    assert datetime(2026, 12, 7, 9, 32, tzinfo=PKT) <= wakes[-1] <= datetime(
+        2026, 12, 7, 9, 33, tzinfo=PKT)
+    from pm.market_calendar import session_state
+    assert session_state(wakes[-1]) == "open"
+
+
+def test_sleep_wakes_at_friday_second_session():
+    h = Harness(now=FRI_1205)
+    wakes = _walk_sleeps(h, datetime(2026, 12, 11, 14, 32, tzinfo=PKT))
+    assert datetime(2026, 12, 11, 14, 32, tzinfo=PKT) <= wakes[-1] <= datetime(
+        2026, 12, 11, 14, 33, tzinfo=PKT)
+
+
+async def test_health_not_down_while_sleeping_until_open(monkeypatch):
+    import asyncio
+
+    h = Harness(now=MON_PRE)
+    await h.engine.cycle()
+
+    async def stop(_s):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("pm.prices.engine.asyncio.sleep", stop)
+    with pytest.raises(asyncio.CancelledError):
+        await h.engine.run_forever()  # one cycle, schedules the sleep to 09:32
+    assert h.engine._scheduled_interval <= 1800
+    h.clock.now = datetime(2026, 12, 7, 9, 31, tzinfo=PKT)  # 31 min after, still sleeping
+    assert h.engine.health()["state"] != "down"
+
+
+async def test_health_down_when_provider_raises_forever(monkeypatch):
+    import asyncio
+
+    h = Harness(now=OPEN)
+
+    async def broken():
+        raise ConnectionError("db unavailable")
+
+    h.engine._symbols = broken
+    n = {"i": 0}
+
+    async def stop(_s):
+        n["i"] += 1
+        if n["i"] >= 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr("pm.prices.engine.asyncio.sleep", stop)
+    with pytest.raises(asyncio.CancelledError):
+        await h.engine.run_forever()
+    assert h.engine.cycle_errors == 2
+    assert h.engine.health()["state"] == "degraded"  # starting
+    h.clock.now = OPEN + timedelta(seconds=61)
+    assert h.engine.health()["state"] == "down"
+
+
+async def test_failed_symbol_keeps_last_good_quote_as_stale():
+    h = Harness()
+    await h.engine.cycle()
+    h.clock.now = OPEN + timedelta(minutes=10)
+    h.psx_errors_for = {"BBB"}
+    latest = await h.engine.cycle()
+    b = latest["BBB"]
+    assert b.status == "stale"
+    assert b.quote is not None and b.quote.price == Decimal("100")
+    assert b.reason.startswith("PSX fetch failed (QuoteParseError")
+    assert "showing last price from 10:5" in b.reason  # as_of 10:59:55 PKT
+    assert latest["AAA"].status == "live"
+    assert h.upserted[-1].symbol == "BBB" and h.upserted[-1].quote is not None
+
+
+async def test_recent_quote_on_fetch_failure_is_never_live():
+    h = Harness()
+    await h.engine.cycle()
+    h.clock.now = OPEN + timedelta(seconds=20)
+    h.psx_errors_for = {"BBB"}
+    latest = await h.engine.cycle()
+    assert latest["BBB"].status != "live"
+    assert latest["BBB"].quote is not None
+
+
+async def test_failed_symbol_without_previous_quote_is_unavailable():
+    h = Harness()
+    h.psx_errors_for = {"BBB"}
+    latest = await h.engine.cycle()
+    assert latest["BBB"].status == "unavailable" and latest["BBB"].quote is None
+
+
+async def test_finish_failure_does_not_orphan_running_row():
+    h = Harness()
+    calls = []
+    orig = h.engine._runs
+
+    class FlakyRuns:
+        async def start(self, job, trigger):
+            return 7
+
+        async def finish(self, run_id, status, summary, items, error, log):
+            calls.append((run_id, status, error))
+            if len(calls) == 1:
+                raise RuntimeError("db blip")
+
+    h.engine._runs = FlakyRuns()
+    h.psx_error = QuoteParseError("down")
+    await h.engine.cycle()
+    assert len(calls) == 2
+    assert calls[1][0] == 7 and calls[1][1] == "failed" and "finish failed" in calls[1][2]
+    assert len(h.failures) == 1

@@ -1,4 +1,4 @@
-"""Price engine: fetch PSX + TradingView quotes, classify, keep latest in memory, persist,
+﻿"""Price engine: fetch PSX + TradingView quotes, classify, keep latest in memory, persist,
 record `prices` job runs and raise alerts when the feed breaks during market hours."""
 import asyncio
 import logging
@@ -6,8 +6,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from typing import Awaitable, Callable
 
-from pm.clock import now_pkt
-from pm.market_calendar import calendar_complete, session_state
+from pm.clock import PKT, now_pkt
+from pm.market_calendar import calendar_complete, next_session_start, session_state
 from pm.prices.models import Quote, TvQuote, VerifiedQuote
 from pm.prices.status import classify_quote
 
@@ -33,6 +33,7 @@ class _Window:
         self.counts: Counter[str] = Counter()
         self.symbols: set[str] = set()
         self.last_counts: Counter[str] = Counter()
+        self.last_down = False
 
 
 class PriceEngine:
@@ -67,13 +68,25 @@ class PriceEngine:
         self._stale_alerted = False
         self._live_date: date | None = None
         self._window: _Window | None = None
+        self._started_at: datetime | None = None
+        self._scheduled_interval: int | None = None
+        self.cycle_errors = 0
 
     # ------------------------------------------------------------------ public
 
     def interval_seconds(self) -> int:
-        return OPEN_INTERVAL_S if session_state(self._clock()) == "open" else CLOSED_INTERVAL_S
+        """Seconds to sleep: 20 while open, else 1800 capped to wake at the next session start."""
+        now = self._clock()
+        if session_state(now) == "open":
+            return OPEN_INTERVAL_S
+        nxt = next_session_start(now)
+        if nxt is None:
+            return CLOSED_INTERVAL_S
+        until = int((nxt - now).total_seconds()) + 1
+        return max(1, min(CLOSED_INTERVAL_S, until))
 
     async def run_forever(self) -> None:
+        self._started_at = self._clock()
         while True:
             try:
                 await self.cycle()
@@ -81,7 +94,9 @@ class PriceEngine:
                 raise
             except Exception:
                 log.exception("price cycle failed")
-            await asyncio.sleep(self.interval_seconds())
+            interval = self.interval_seconds()
+            self._scheduled_interval = interval
+            await asyncio.sleep(interval)
 
     def health(self) -> dict:
         now = self._clock()
@@ -89,8 +104,15 @@ class PriceEngine:
         if self.source_down:
             state = "down"
         elif self.last_cycle_at is None:
-            state = "degraded"
-        elif now - self.last_cycle_at > timedelta(seconds=3 * self.interval_seconds()):
+            # starting: degraded until 3x the first interval (min 60 s), then down
+            limit = timedelta(seconds=max(60, 3 * self.interval_seconds()))
+            if self._started_at is not None and now - self._started_at > limit:
+                state = "down"
+            else:
+                state = "degraded"
+        elif now - self.last_cycle_at > timedelta(
+            seconds=3 * (self._scheduled_interval or self.interval_seconds())
+        ):
             state = "down"
         elif any(counts.get(s) for s in _BAD):
             state = "degraded"
@@ -114,7 +136,15 @@ class PriceEngine:
     async def _cycle(self) -> dict[str, VerifiedQuote]:
         now = self._clock()
         session = session_state(now)
-        symbols = sorted(await self._symbols())
+        try:
+            symbols = sorted(await self._symbols())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.cycle_errors += 1
+            self.last_note = f"symbol list unavailable ({_err(e)})"
+            log.error("price cycle failed: %s", self.last_note)
+            return {}
         if not symbols:
             self.last_note = "no symbols to price"
             self.last_cycle_at = now
@@ -142,7 +172,18 @@ class PriceEngine:
             else:
                 msg = _err(got) if isinstance(got, BaseException) else "no data"
                 errors[s] = msg
-                result[s] = classify_quote(s, None, msg, tv.get(s), now, session)
+                prev = self.latest.get(s)
+                if prev is not None and prev.quote is not None:
+                    vq = classify_quote(s, prev.quote, None, tv.get(s), now, session)
+                    status = "delayed" if vq.status == "live" else vq.status
+                    when = (prev.quote.as_of or prev.quote.received_at).astimezone(PKT)
+                    reason = (
+                        f"PSX fetch failed ({msg[:80]}); "
+                        f"showing last price from {when:%H:%M} PKT"
+                    )
+                    result[s] = VerifiedQuote(s, status, reason, prev.quote, vq.tv)
+                else:
+                    result[s] = classify_quote(s, None, msg, tv.get(s), now, session)
 
         self.latest = result
         self.last_cycle_at = now
@@ -193,7 +234,22 @@ class PriceEngine:
 
     async def _record_failed_run(self, message: str) -> None:
         run_id = await self._runs.start("prices", "scheduled")
-        await self._runs.finish(run_id, "failed", message, 0, message, None)
+        await self._finish(run_id, "failed", message, 0, message)
+
+    async def _finish(self, run_id, status, summary, items, error) -> None:
+        """Finish a run; if that fails, try once to mark it failed so no row stays running."""
+        try:
+            await self._runs.finish(run_id, status, summary, items, error, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error("could not finish run %s: %s", run_id, _err(e))
+            try:
+                await self._runs.finish(
+                    run_id, "failed", summary, items, f"finish failed: {_err(e)}", None
+                )
+            except Exception:
+                log.exception("second attempt to finish run %s failed", run_id)
 
     async def _track_stale(self, session, result, now: datetime, down: bool) -> None:
         statuses = {v.status for v in result.values()}
@@ -236,6 +292,7 @@ class PriceEngine:
         w.counts.update(counts)
         w.symbols.update(symbols)
         w.last_counts = counts
+        w.last_down = down
 
     async def _maybe_flush_window(self, now: datetime) -> None:
         w = self._window
@@ -244,7 +301,7 @@ class PriceEngine:
         self._window = None
         last = w.last_counts
         total = sum(last.values())
-        if total and last.get("unavailable", 0) == total:
+        if w.last_down or (total and last.get("unavailable", 0) == total):
             status = "failed"
         elif last.get("unavailable") or last.get("suspect"):
             status = "partial"
@@ -263,6 +320,6 @@ class PriceEngine:
 
         async def record():
             run_id = await self._runs.start("prices", "scheduled")
-            await self._runs.finish(run_id, status, summary, len(w.symbols), error, None)
+            await self._finish(run_id, status, summary, len(w.symbols), error)
 
         await self._guard(record(), "summary run record")
