@@ -1,4 +1,4 @@
-﻿"""Job runner: every run (manual or scheduled) is recorded with status, summary, error and log."""
+"""Job runner: every run (manual or scheduled) is recorded with status, summary, error and log."""
 from __future__ import annotations
 
 import asyncio

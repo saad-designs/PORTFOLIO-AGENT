@@ -388,3 +388,21 @@ async def test_backup_retention_failure_is_partial_and_keeps_new_file(tmp_path, 
     res = await backup_job(deps)(RunContext(1, "m"))
     assert res.status == "partial" and "retention" in res.summary
     assert (tmp_path / "pm-20261208.sql.gz").exists()
+
+
+def test_pg_dump_command_maps_ssl_query_params_to_env():
+    from pm.jobs.builtin import pg_dump_command
+    base, _ = pg_dump_command("postgresql://u:pw@h:5432/db", {})
+    argv, env = pg_dump_command(
+        "postgresql://u:pw@h:5432/db?sslmode=require&sslrootcert=/c/ca.pem"
+        "&connect_timeout=10&application_name=x", {})
+    assert argv == base
+    assert env["PGSSLMODE"] == "require" and env["PGSSLROOTCERT"] == "/c/ca.pem"
+    assert env["PGCONNECT_TIMEOUT"] == "10"
+    assert "application_name" not in " ".join(argv)
+
+
+def test_pg_dump_command_without_path_has_no_dbname():
+    from pm.jobs.builtin import pg_dump_command
+    argv, env = pg_dump_command("postgresql://u:pw@h:5432", {})
+    assert "--dbname" not in argv and "PGSSLMODE" not in env

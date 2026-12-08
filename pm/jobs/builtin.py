@@ -9,7 +9,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Awaitable, Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from pm.clock import now_pkt, PKT
 from pm.jobs.runner import JobResult, JobRunner, JobSpec, RunContext
@@ -70,8 +70,15 @@ def pg_dump_command(url: str, environ: dict[str, str] | None = None
         argv += ["--port", str(u.port)]
     if u.username:
         argv += ["--username", unquote(u.username)]
-    argv += ["--dbname", unquote(u.path.lstrip("/"))]
+    dbname = unquote(u.path.lstrip("/"))
+    if dbname:
+        argv += ["--dbname", dbname]
     env = dict(os.environ if environ is None else environ)
+    query = parse_qs(u.query)
+    for param, var in (("sslmode", "PGSSLMODE"), ("sslrootcert", "PGSSLROOTCERT"),
+                       ("connect_timeout", "PGCONNECT_TIMEOUT")):
+        if query.get(param):
+            env[var] = query[param][0]
     if u.password:
         env["PGPASSWORD"] = unquote(u.password)
     return argv, env
