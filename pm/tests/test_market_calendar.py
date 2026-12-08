@@ -1,0 +1,84 @@
+﻿from datetime import date, datetime, timezone
+
+import pytest
+
+from pm.clock import PKT
+from pm.market_calendar import is_open, last_session_close, session_state, trading_day
+
+
+def pkt(y, m, d, hh=0, mm=0):
+    return datetime(y, m, d, hh, mm, tzinfo=PKT)
+
+
+@pytest.mark.parametrize(
+    "dt,expected",
+    [
+        (pkt(2026, 11, 23, 9, 31), "pre_open"),
+        (pkt(2026, 11, 23, 9, 32), "open"),
+        (pkt(2026, 11, 23, 15, 29), "open"),
+        (pkt(2026, 11, 23, 15, 30), "closed"),
+        (pkt(2026, 11, 27, 9, 16), "pre_open"),
+        (pkt(2026, 11, 27, 9, 17), "open"),
+        (pkt(2026, 11, 27, 11, 59), "open"),
+        (pkt(2026, 11, 27, 12, 0), "break"),
+        (pkt(2026, 11, 27, 14, 31), "break"),
+        (pkt(2026, 11, 27, 14, 32), "open"),
+        (pkt(2026, 11, 27, 16, 30), "closed"),
+        (pkt(2026, 2, 5, 10, 0), "holiday"),
+        (pkt(2026, 11, 21, 10, 0), "weekend"),
+        (pkt(2028, 1, 4, 10, 0), "unverified"),
+        (pkt(2027, 3, 23, 10, 0), "holiday"),
+        # weekend in a missing year: weekends are certain, so weekend wins
+        (pkt(2028, 1, 1, 10, 0), "weekend"),
+        (pkt(2028, 1, 2, 10, 0), "weekend"),
+    ],
+)
+def test_session_state(dt, expected):
+    assert session_state(dt) == expected
+
+
+def test_aware_utc_is_converted():
+    assert session_state(datetime(2026, 11, 23, 4, 32, tzinfo=timezone.utc)) == "open"
+
+
+def test_naive_is_pkt():
+    assert session_state(datetime(2026, 11, 23, 9, 32)) == "open"
+
+
+def test_is_open():
+    assert is_open(pkt(2026, 11, 23, 10)) is True
+    assert is_open(pkt(2026, 11, 23, 16)) is False
+    assert is_open(pkt(2028, 1, 4, 10)) is None
+    assert is_open(pkt(2028, 1, 1, 10)) is False
+
+
+def test_trading_day():
+    assert trading_day(date(2026, 11, 23)) is True
+    assert trading_day(date(2026, 11, 21)) is False
+    assert trading_day(date(2026, 2, 5)) is False
+    assert trading_day(date(2028, 1, 4)) is None
+    assert trading_day(date(2028, 1, 1)) is False
+
+
+def test_last_session_close_friday_break():
+    assert last_session_close(pkt(2026, 11, 27, 13)) == pkt(2026, 11, 27, 12)
+
+
+def test_last_session_close_over_weekend():
+    assert last_session_close(pkt(2026, 11, 30, 8)) == pkt(2026, 11, 27, 16, 30)
+
+
+def test_last_session_close_after_close_same_day():
+    assert last_session_close(pkt(2026, 11, 23, 16)) == pkt(2026, 11, 23, 15, 30)
+
+
+def test_last_session_close_skips_holiday():
+    # 2026-02-05 (Thu) is a holiday; from Fri 06 morning back to Wed 04 15:30
+    assert last_session_close(pkt(2026, 2, 6, 8)) == pkt(2026, 2, 4, 15, 30)
+
+
+def test_last_session_close_unverified_year_is_none():
+    assert last_session_close(pkt(2028, 1, 4, 10)) is None
+    # walking back from early Jan 2027 would cross into 2026 (verified), ok;
+    # but from Jan 3 2028 walking back reaches 2027 (verified) -> still fine
+    assert last_session_close(pkt(2028, 1, 3, 8)) is None
