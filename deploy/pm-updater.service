@@ -1,0 +1,10 @@
+[Unit]
+Description=PM CI-gated deploy check
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/pm-deploy
+ExecStart=/home/ubuntu/pm-deploy/deploy/pm-updater.sh

@@ -1,0 +1,62 @@
+# Project name: pm   (always run with: docker compose -p pm -f deploy/compose.pm.yml ...)
+# Required in the shell: PM_TAG (the image tag to run, normally a git SHA).
+# Optional: PM_OLD_ENV (old app .env path), PM_ENV (pm.env path).
+services:
+  pm-api:
+    image: pm-api:${PM_TAG:?set PM_TAG to the image tag to run}
+    env_file:
+      - ${PM_OLD_ENV:-/home/ubuntu/PORTFOLIO-AGENT/.env}
+      - ${PM_ENV:-/home/ubuntu/pm-deploy/pm.env}
+    volumes:
+      - pm-backups:/backups
+    networks:
+      pm: {}
+      portfolio-agent_default: {}
+    restart: unless-stopped
+    # No published ports: only Caddy is reachable from outside.
+
+  caddy:
+    image: caddy:2.8.4
+    env_file:
+      - ${PM_ENV:-/home/ubuntu/pm-deploy/pm.env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      pm:
+        ipv4_address: 172.30.0.10
+    restart: unless-stopped
+
+  duckdns:
+    image: curlimages/curl:8.11.1
+    env_file:
+      - ${PM_ENV:-/home/ubuntu/pm-deploy/pm.env}
+    entrypoint: ["/bin/sh", "-c"]
+    # Prints only OK or KO, never the URL or the token. $$ is compose escaping for a literal $.
+    command:
+      - |
+        while true; do
+          r=$$(curl -s --max-time 20 "https://www.duckdns.org/update?domains=$${DUCKDNS_SUBDOMAIN}&token=$${DUCKDNS_TOKEN}&ip=" || true)
+          case "$$r" in OK*) echo "$$(date -u +%FT%TZ) duckdns OK" ;; *) echo "$$(date -u +%FT%TZ) duckdns KO" ;; esac
+          sleep 300
+        done
+    networks:
+      - pm
+    restart: unless-stopped
+
+volumes:
+  pm-backups:
+  caddy-data:
+  caddy-config:
+
+networks:
+  pm:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  portfolio-agent_default:
+    external: true
