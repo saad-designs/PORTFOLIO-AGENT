@@ -74,6 +74,28 @@ function holdingRow(h) {
   </li>`;
 }
 
+const STATUS_ORDER = ["live", "delayed", "stale", "closed", "suspect", "unavailable"];
+
+// "4 live · 1 stale": every total carries the status of the prices behind it (spec §11)
+export function statusSummary(counts) {
+  const c = counts || {};
+  const keys = [...STATUS_ORDER, ...Object.keys(c).filter((k) => !STATUS_ORDER.includes(k)).sort()];
+  const parts = keys.filter((k) => c[k] > 0).map((k) => `${c[k]} ${k}`);
+  return parts.length ? parts.join(" · ") : "no prices";
+}
+
+function statusLine(t) {
+  const c = t.price_status_counts || {};
+  const worst = (c.suspect || c.unavailable) ? "bad" : (c.stale || c.delayed) ? "warn" : "mute";
+  return `<span class="tstatus ${worst}" title="Price status of the holdings behind these totals">${esc(statusSummary(c))}</span>`;
+}
+
+function dayMissing(p) {
+  const t = p.totals || {};
+  if (Array.isArray(t.day_pnl_missing)) return t.day_pnl_missing;
+  return (p.holdings || []).filter((h) => h.day_change === null || h.day_change === undefined).map((h) => h.symbol);
+}
+
 function header(p) {
   const t = p.totals;
   const [sLabel, sTone] = SESSION[p.session_state] || [p.session_state, "mute"];
@@ -92,12 +114,17 @@ function header(p) {
     main = `<div class="nw"><span class="lbl">Net worth</span><span class="big">${valueOrNa(t.net_worth, (v) => money(v), "unreadable value")}</span></div>`;
   }
   const part = t && t.partial ? " <small>(priced holdings only)</small>" : "";
+  const missing = t ? dayMissing(p) : [];
+  const todayPart = t && t.day_pnl !== null && t.day_pnl !== undefined && missing.length
+    ? ` <small title="No day change for ${esc(missing.join(", "))}">(partial — excludes ${esc(missing.join(", "))})</small>`
+    : part;
   const stats = t ? `
     <div class="stats">
       ${cell("Cash", valueOrNa(t.cash, (v) => money(v), "unreadable value"))}
-      ${cell("Today", valueOrNa(t.day_pnl, (v) => money(v, { sign: true }), "no prior close", true) + part)}
+      ${cell("Today", valueOrNa(t.day_pnl, (v) => money(v, { sign: true }), "no prior close", true) + todayPart)}
       ${cell("Unrealized", valueOrNa(t.unrealized, (v) => money(v, { sign: true }), "unreadable value", true) + part)}
-    </div>` : "";
+    </div>
+    <div class="tstatus-row">Prices: ${statusLine(t)}</div>` : "";
   return `<section class="card head">
     <div class="head-top">
       <span class="badge ${sTone}" id="sess">${esc(sLabel)}</span>
@@ -123,7 +150,10 @@ function banners(p, netErr) {
   if (netErr) {
     out += `<div class="banner bad" role="alert">Can't reach the server${lastFetchedAt ? ` — showing data from ${relTime(lastFetchedAt)}` : ""}. Retrying.</div>`;
   }
-  if (p && p.data_status !== "ok") {
+  if (p && p.data_status === "cached") {
+    const when = p.data_as_of ? hhmm(p.data_as_of) : "an earlier load";
+    out += `<div class="banner warn" role="alert"><b>Database unreachable — showing last known holdings from ${esc(when)}.</b> Prices are still live. ${esc(p.data_error || "")}</div>`;
+  } else if (p && p.data_status !== "ok") {
     out += `<div class="banner bad" role="alert"><b>Portfolio data ${esc(p.data_status)}.</b> ${esc(p.data_error || "No reason given.")}</div>`;
   }
   if (p && p.session_state === "unverified") {
@@ -141,7 +171,7 @@ function render(el, netErr) {
     <section class="card">
       <h2>Holdings</h2>
       ${p.holdings.length ? `<ul class="holdings">${rows}</ul>`
-        : `<p class="muted">${p.data_status === "ok" ? "No holdings yet. Add your opening balance under More." : "Holdings unavailable (see the banner above)."}</p>`}
+        : `<p class="muted">${p.data_status === "ok" || p.data_status === "cached" ? "No holdings yet. Add your opening balance under More." : "Holdings unavailable (see the banner above)."}</p>`}
       <p class="muted small">Updated ${lastFetchedAt ? relTime(lastFetchedAt) : "never"}. Tap a status chip to see why a price has that status.</p>
     </section>`;
 }

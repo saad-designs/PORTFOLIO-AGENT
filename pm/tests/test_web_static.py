@@ -47,3 +47,19 @@ def test_devserver_builds_its_app_without_serving():
         body = c.get("/api/portfolio").json()
         assert {h["status"] for h in body["holdings"]} == {"live", "stale", "suspect"}
         assert len(c.get("/api/jobs").json()["jobs"]) == 2
+
+
+def test_ledger_form_has_no_opening_position_and_defaults_to_buy():
+    js = (WEB / "views" / "ledger.js").read_text(encoding="utf-8")
+    fields = js[js.index("const FIELDS_BY_TYPE"):js.index("};", js.index("const FIELDS_BY_TYPE"))]
+    assert "OPENING_POSITION" not in fields
+    assert fields.split("{", 1)[1].strip().startswith("BUY:")
+    assert 'type.value = "BUY";' in js
+
+
+def test_portfolio_header_shows_status_counts_partial_today_and_cached_banner():
+    js = (WEB / "views" / "portfolio.js").read_text(encoding="utf-8")
+    assert "price_status_counts" in js and "statusSummary" in js
+    assert "day_pnl_missing" in js and "(partial — excludes" in js
+    assert "Database unreachable — showing last known holdings from" in js
+    assert 'data_status === "cached"' in js

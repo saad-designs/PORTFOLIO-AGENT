@@ -65,6 +65,7 @@ def value_portfolio(state: LedgerState, quotes: dict[str, VerifiedQuote]) -> dic
         r["weight_pct"] = r["market_value"] / total_mv * 100 if total_mv else None
 
     day = [r["day_change"] for r in holdings if r["day_change"] is not None]
+    day_missing = sorted(r["symbol"] for r in holdings if r["day_change"] is None)
     holdings.sort(key=lambda r: (r["market_value"] is None,
                                  -(r["market_value"] or Decimal(0)), r["symbol"]))
     partial = bool(excluded)
@@ -76,6 +77,9 @@ def value_portfolio(state: LedgerState, quotes: dict[str, VerifiedQuote]) -> dic
             "net_worth": None if partial else total_mv + state.cash,
             "unrealized": sum((r["unrealized"] for r in priced), Decimal(0)),
             "day_pnl": sum(day, Decimal(0)) if day else None,
+            # holdings whose day change is unknown (no price or no prior close): Today is
+            # then a partial sum and the UI labels it so
+            "day_pnl_missing": day_missing,
             "realized_pnl": state.realized_pnl,
             "partial": partial,
             "excluded": sorted(excluded),

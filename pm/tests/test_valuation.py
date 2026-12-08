@@ -68,11 +68,20 @@ def test_day_change_uses_ldcp():
     assert h(r, "OGDC")["day_change"] == D(500)
     assert h(r, "HUBC")["day_change"] is None
     assert r["totals"]["day_pnl"] == D(500)
+    assert r["totals"]["day_pnl_missing"] == ["HUBC"]  # Today is partial
+
+
+def test_day_pnl_complete_has_no_missing():
+    r = value_portfolio(state(), {"OGDC": vq("OGDC", "120", ldcp="115"),
+                                  "HUBC": vq("HUBC", "180", ldcp="181")})
+    assert r["totals"]["day_pnl"] == D(500) - D(50)
+    assert r["totals"]["day_pnl_missing"] == []
 
 
 def test_day_pnl_none_when_no_ldcp():
     r = value_portfolio(state(), {"OGDC": vq("OGDC", "120"), "HUBC": vq("HUBC", "180")})
     assert r["totals"]["day_pnl"] is None
+    assert r["totals"]["day_pnl_missing"] == ["HUBC", "OGDC"]
 
 
 def test_stale_and_closed_included_and_counted():

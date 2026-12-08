@@ -6,8 +6,8 @@ export function field(id, label, attrs = "", value = "") {
   return `<div class="field"><label for="${id}">${label}</label><input id="${id}" name="${id}" value="${esc(value)}" ${attrs}></div>`;
 }
 
+// No OPENING_POSITION here: opening positions go only through the Opening balance screen.
 const FIELDS_BY_TYPE = {
-  OPENING_POSITION: ["symbol", "quantity", "price", "fees"],
   BUY: ["symbol", "quantity", "price", "fees"],
   SELL: ["symbol", "quantity", "price", "fees"],
   BONUS_SHARES: ["symbol", "quantity"],
@@ -49,6 +49,7 @@ export function mountLedger(el) {
   const dyn = el.querySelector("#dyn");
   const type = el.querySelector("#f-type");
   const msg = el.querySelector("#add-msg");
+  type.value = "BUY";
 
   function drawFields() {
     dyn.innerHTML = FIELDS_BY_TYPE[type.value].map((k) =>
@@ -87,6 +88,7 @@ export function mountLedger(el) {
     try {
       await api("/api/ledger", { method: "POST", body });
       ev.target.reset();
+      type.value = "BUY";
       drawFields();
       el.querySelector("#f-date").value = todayPkt();
       await loadList();
