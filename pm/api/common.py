@@ -51,6 +51,8 @@ class AppDeps:
     limiter: Any
     scheduler: Any = None
     start_background: bool = False  # injected deps: no engine loop / scheduler unless True
+    last_known: Any = None  # pm.api.wiring.LastKnown: cached ledger etc. for DB outages
+    db_monitor: Any = None  # pm.alerts.db_watch.DbOutageMonitor, run with the background tasks
 
 
 def to_jsonable(obj: Any) -> Any:

@@ -29,8 +29,9 @@ from pm.alerts.service import AlertService
 from pm.api import (routes_alerts, routes_auth, routes_chat, routes_health, routes_jobs,
                     routes_ledger, routes_portfolio)
 from pm.api.common import AppDeps, Repos
-from pm.api.wiring import (make_alert_check, make_held_symbols, make_symbols_provider,
-                           prices_job_spec)
+from pm.alerts.db_watch import DbOutageMonitor
+from pm.api.wiring import (LastKnown, make_alert_check, make_held_symbols,
+                           make_symbols_provider, prices_job_spec)
 from pm.auth import LoginLimiter
 from pm.brain.chat import BrainChat
 from pm.clock import PKT, now_pkt
@@ -49,6 +50,18 @@ log = logging.getLogger("pm.api")
 
 DB_RETRY_S = 60
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+_logging_configured = False
+
+
+def configure_logging() -> None:
+    """Root logging to stderr at INFO, once per process (called at app startup, never at
+    import, so tests keep pytest's own logging setup)."""
+    global _logging_configured
+    if _logging_configured:
+        return
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
+    _logging_configured = True
 
 
 class DbHandle:
@@ -144,6 +157,7 @@ def build_deps(settings: Settings, handle: DbHandle, http: httpx.AsyncClient) ->
     )
     alert_service = AlertService(repos.alerts, repos.push_subs, settings, http)
     router = LLMRouter(settings, http)
+    last_known = LastKnown()
 
     async def fetch_psx(symbols):
         return await fetch_company_quotes(symbols, http)
@@ -153,15 +167,16 @@ def build_deps(settings: Settings, handle: DbHandle, http: httpx.AsyncClient) ->
 
     engine = PriceEngine(
         fetch_psx=fetch_psx, fetch_tv=fetch_tv, quotes=repos.quotes, runs=repos.runs,
-        symbols_provider=make_symbols_provider(repos),
-        on_alert_check=make_alert_check(repos, alert_service, now_pkt),
+        symbols_provider=make_symbols_provider(repos, last_known, now_pkt),
+        on_alert_check=make_alert_check(repos, alert_service, now_pkt, last_known),
         on_failure=alert_service.job_failed, clock=now_pkt,
     )
     runner = JobRunner(repos.runs, alert_service.job_failed)
     runner.register(prices_job_spec(engine))
     register_builtin_jobs(
         runner,
-        EodCloseDeps(held_symbols=make_held_symbols(repos), latest_quotes=lambda: engine.latest,
+        EodCloseDeps(held_symbols=make_held_symbols(repos, last_known, now_pkt),
+                     latest_quotes=lambda: engine.latest,
                      save_close=repos.quotes.save_close),
         BackupDeps(database_url=settings.database_url, backup_dir=Path(settings.backup_dir)),
     )
@@ -169,7 +184,9 @@ def build_deps(settings: Settings, handle: DbHandle, http: httpx.AsyncClient) ->
         db=handle, repos=repos, engine=engine, runner=runner, alert_service=alert_service,
         router=router, brain=BrainChat(router, repos.chats), http=http, clock=now_pkt,
         limiter=LoginLimiter(), scheduler=AsyncIOScheduler(timezone=PKT),
-        start_background=True,
+        start_background=True, last_known=last_known,
+        db_monitor=(DbOutageMonitor(handle.ping, lambda: handle.error, alert_service, now_pkt)
+                    if settings.database_url else None),
     )
 
 
@@ -177,6 +194,8 @@ def build_deps(settings: Settings, handle: DbHandle, http: httpx.AsyncClient) ->
 async def lifespan(app: FastAPI):
     settings: Settings = app.state.settings
     owned = app.state.deps is None  # we build (and must close) the real collaborators
+    if owned:
+        configure_logging()
     tasks: list[asyncio.Task] = []
     if owned:
         http = httpx.AsyncClient(timeout=10, follow_redirects=True)
@@ -195,6 +214,8 @@ async def lifespan(app: FastAPI):
             deps.runner.schedule_all(deps.scheduler)
             deps.scheduler.start()
         tasks.append(asyncio.create_task(deps.engine.run_forever(), name="price-engine"))
+        if deps.db_monitor is not None:
+            tasks.append(asyncio.create_task(deps.db_monitor.run_forever(), name="db-monitor"))
     try:
         yield
     finally:

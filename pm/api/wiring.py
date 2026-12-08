@@ -12,8 +12,9 @@ from pm.api.common import SYMBOL_RE, Repos
 from pm.clock import PKT
 from pm.jobs.runner import JobResult, JobSpec, RunContext
 from pm.ledger.compute import compute_ledger
-from pm.ledger.models import LedgerError
+from pm.ledger.models import LedgerEntry, LedgerError
 from pm.prices.models import VerifiedQuote
+from pm.store.db import DB_ERRORS
 
 log = logging.getLogger("pm.api")
 
@@ -24,9 +25,35 @@ def _watchlist(value) -> list[str]:
     return [s for s in value if isinstance(s, str) and SYMBOL_RE.match(s)]
 
 
-def make_held_symbols(repos: Repos) -> Callable[[], Awaitable[set[str]]]:
+class LastKnown:
+    """Last successfully loaded database state, kept in memory so prices and alert rules keep
+    working (and /api/portfolio can show cached holdings) while the database is unreachable."""
+
+    def __init__(self) -> None:
+        self.entries: list[LedgerEntry] | None = None
+        self.entries_at: datetime | None = None
+        self.symbols: set[str] | None = None
+        self.rules: list[dict] | None = None
+
+    def set_entries(self, entries: list[LedgerEntry], at: datetime) -> None:
+        self.entries = list(entries)
+        self.entries_at = at
+
+
+def make_held_symbols(repos: Repos, cache: LastKnown | None = None,
+                      clock: Callable[[], datetime] | None = None
+                      ) -> Callable[[], Awaitable[set[str]]]:
     async def held() -> set[str]:
-        entries = await repos.ledger.list_entries()
+        try:
+            entries = await repos.ledger.list_entries()
+        except DB_ERRORS as err:
+            if cache is None or cache.entries is None:
+                raise
+            log.warning("database unreachable, using last known ledger: %s", err)
+            entries = cache.entries
+        else:
+            if cache is not None:
+                cache.set_entries(entries, (clock or (lambda: datetime.now(PKT)))())
         try:
             state = compute_ledger(entries)
         except LedgerError as err:
@@ -38,16 +65,37 @@ def make_held_symbols(repos: Repos) -> Callable[[], Awaitable[set[str]]]:
     return held
 
 
-def make_symbols_provider(repos: Repos) -> Callable[[], Awaitable[set[str]]]:
-    """Held symbols, the `watchlist` setting and symbols of active alert rules."""
-    held = make_held_symbols(repos)
+def make_symbols_provider(repos: Repos, cache: LastKnown | None = None,
+                          clock: Callable[[], datetime] | None = None
+                          ) -> Callable[[], Awaitable[set[str]]]:
+    """Held symbols, the `watchlist` setting and symbols of active alert rules.
 
-    async def provide() -> set[str]:
+    With a cache: if the database is unreachable, the last successfully loaded symbol set
+    is returned so pricing continues."""
+    held = make_held_symbols(repos, cache, clock)
+
+    async def load() -> set[str]:
         symbols = set(await held())
         symbols |= set(_watchlist(await repos.settings.get("watchlist", [])))
-        for r in await repos.alert_rules.list(active_only=True):
+        rules = await repos.alert_rules.list(active_only=True)
+        if cache is not None:
+            cache.rules = list(rules)
+        for r in rules:
             if r.get("symbol"):
                 symbols.add(r["symbol"].strip().upper())
+        return symbols
+
+    async def provide() -> set[str]:
+        try:
+            symbols = await load()
+        except DB_ERRORS as err:
+            if cache is None or cache.symbols is None:
+                raise
+            log.warning("database unreachable, pricing last known %d symbols: %s",
+                        len(cache.symbols), err)
+            return set(cache.symbols)
+        if cache is not None:
+            cache.symbols = set(symbols)
         return symbols
 
     return provide
@@ -60,16 +108,41 @@ def _rule(r: dict) -> AlertRule | None:
                      r["active"], r.get("last_fired_on"))
 
 
-def make_alert_check(repos: Repos, alert_service, clock: Callable[[], datetime]):
-    """Engine on_alert_check: fire matching rules once per day. Never raises."""
+def make_alert_check(repos: Repos, alert_service, clock: Callable[[], datetime],
+                     cache: LastKnown | None = None):
+    """Engine on_alert_check: fire matching rules once per day. Never raises.
+
+    With a cache: active rules come from their last successful load while the database is
+    unreachable; a rule that fired is marked in memory too, so it doesn't fire again."""
+    async def load_rules() -> list[dict]:
+        try:
+            rows = await repos.alert_rules.list(active_only=True)
+        except DB_ERRORS as err:
+            if cache is None or cache.rules is None:
+                raise
+            log.warning("database unreachable, using %d cached alert rules: %s",
+                        len(cache.rules), err)
+            return cache.rules
+        if cache is not None:
+            cache.rules = list(rows)
+        return rows
+
     async def check(quotes: dict[str, VerifiedQuote]) -> None:
         try:
             today = clock().astimezone(PKT).date()
-            rules = [x for x in map(_rule, await repos.alert_rules.list(active_only=True)) if x]
+            rows = await load_rules()
+            by_id = {r.get("id"): r for r in rows}
+            rules = [x for x in map(_rule, rows) if x]
             for rule, event in evaluate_rules(rules, quotes, today):
                 try:
                     await alert_service.notify(event)
-                    await repos.alert_rules.mark_fired(rule.id, today)
+                    if rule.id in by_id:
+                        by_id[rule.id]["last_fired_on"] = today
+                    try:
+                        await repos.alert_rules.mark_fired(rule.id, today)
+                    except DB_ERRORS as err:
+                        log.warning("rule %s fired but not marked (database unreachable): %s",
+                                    rule.id, err)
                 except asyncio.CancelledError:
                     raise
                 except Exception:  # noqa: BLE001 - one rule must not stop the rest

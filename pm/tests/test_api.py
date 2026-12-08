@@ -846,3 +846,182 @@ def test_test_alert_is_critical_unique_and_passes_result_through():
     assert e1.dedupe_key.startswith("test:") and e1.dedupe_key != e2.dedupe_key
     with client_for(login=False) as c:
         assert c.post("/api/alerts/test").status_code == 401
+
+# --------------------------------------------------------------------------- DB down: cache
+
+def test_portfolio_serves_cached_holdings_when_db_goes_down():
+    from pm.api.wiring import LastKnown
+
+    ledger = FakeLedger([entry(1, "DEPOSIT", amount=D(1000)),
+                         entry(2, "BUY", symbol="LUCK", quantity=D(10), price=D(50))])
+    deps = make_deps(ledger=ledger, engine=FakeEngine({"LUCK": quote("LUCK", "60")}))
+    deps.last_known = LastKnown()
+    with client_for(deps) as c:
+        ok = c.get("/api/portfolio").json()
+        assert ok["data_status"] == "ok" and ok["data_error"] is None
+        ledger.down = "no database connection available: timeout"
+        r = c.get("/api/portfolio")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["data_status"] == "cached"
+    assert "no database connection available" in body["data_error"]
+    assert body["data_as_of"] == NOW.isoformat()
+    assert [h["symbol"] for h in body["holdings"]] == ["LUCK"]
+    assert body["holdings"][0]["price"] == "60" and body["holdings"][0]["status"] == "live"
+    assert body["totals"]["market_value"] == "600"
+
+
+def test_portfolio_operational_error_also_falls_back_to_cache():
+    from pm.api.wiring import LastKnown
+
+    class OpLedger(FakeLedger):
+        fail = False
+
+        async def list_entries(self):
+            if self.fail:
+                raise psycopg.OperationalError("server closed the connection unexpectedly")
+            return await super().list_entries()
+
+    ledger = OpLedger([entry(1, "BUY", symbol="LUCK", quantity=D(1), price=D(5))])
+    deps = make_deps(ledger=ledger, engine=FakeEngine({"LUCK": quote("LUCK", "6")}))
+    deps.last_known = LastKnown()
+    with client_for(deps) as c:
+        c.get("/api/portfolio")
+        ledger.fail = True
+        body = c.get("/api/portfolio").json()
+    assert body["data_status"] == "cached" and "server closed" in body["data_error"]
+
+
+async def test_symbols_provider_falls_back_to_last_known_set():
+    from pm.api.common import Repos
+    from pm.api.wiring import LastKnown, make_symbols_provider
+
+    ledger = FakeLedger([entry(1, "BUY", symbol="LUCK", quantity=D(10), price=D(500))])
+    settings = FakeSettingsRepo()
+    settings.values["watchlist"] = ["MEBL"]
+    rules = FakeRules()
+    await rules.create("HUBC", "above", D(100))
+    repos = Repos(ledger, None, FakeRuns(), settings, FakeChats(), rules, FakeAlerts(),
+                  FakePush())
+    cache = LastKnown()
+    provide = make_symbols_provider(repos, cache, lambda: NOW)
+    with pytest.raises(DatabaseUnavailable):  # nothing cached yet: the engine reports it
+        ledger.down = "down"
+        await provide()
+    ledger.down = None
+    assert await provide() == {"LUCK", "MEBL", "HUBC"}
+    ledger.down = "no database connection available"
+    assert await provide() == {"LUCK", "MEBL", "HUBC"}
+    assert cache.entries_at == NOW and len(cache.entries) == 1
+
+
+async def test_held_symbols_fall_back_to_cached_ledger():
+    from pm.api.common import Repos
+    from pm.api.wiring import LastKnown, make_held_symbols
+
+    ledger = FakeLedger([entry(1, "BUY", symbol="LUCK", quantity=D(10), price=D(500))])
+    repos = Repos(ledger, None, FakeRuns(), FakeSettingsRepo(), FakeChats(), FakeRules(),
+                  FakeAlerts(), FakePush())
+    held = make_held_symbols(repos, LastKnown(), lambda: NOW)
+    assert await held() == {"LUCK"}
+    ledger.down = "down"
+    assert await held() == {"LUCK"}
+
+
+async def test_engine_keeps_pricing_and_alerting_when_db_goes_down():
+    """Whole loop: engine + cached symbols + cached alert rules while the DB is down."""
+    from pm.api.common import Repos
+    from pm.api.wiring import LastKnown, make_alert_check, make_symbols_provider
+    from pm.prices.engine import PriceEngine
+
+    ledger = FakeLedger([entry(1, "BUY", symbol="LUCK", quantity=D(10), price=D(500))])
+
+    class DownRules(FakeRules):
+        down = False
+
+        async def list(self, active_only=False):
+            if self.down:
+                raise DatabaseUnavailable("down")
+            return await super().list(active_only)
+
+        async def mark_fired(self, rule_id, day):
+            if self.down:
+                raise DatabaseUnavailable("down")
+            await super().mark_fired(rule_id, day)
+
+    rules = DownRules()
+    await rules.create("LUCK", "above", D(600))
+    repos = Repos(ledger, None, FakeRuns(), FakeSettingsRepo(), FakeChats(), rules,
+                  FakeAlerts(), FakePush())
+    cache = LastKnown()
+    service = FakeAlertService()
+    price = {"v": "550"}
+
+    async def fetch_psx(symbols):
+        return {s: quote(s, price["v"]).quote for s in symbols}
+
+    async def fetch_tv(symbols):
+        return {}
+
+    engine = PriceEngine(fetch_psx, fetch_tv, None, FakeRuns(),
+                         make_symbols_provider(repos, cache, lambda: NOW),
+                         make_alert_check(repos, service, lambda: NOW, cache),
+                         service.job_failed, clock=lambda: NOW)
+    first = await engine.cycle()
+    assert set(first) == {"LUCK"} and service.notified == []
+    ledger.down = "down"
+    rules.down = True
+    price["v"] = "610"
+    second = await engine.cycle()
+    assert set(second) == {"LUCK"} and second["LUCK"].quote.price == D("610")
+    assert [e.kind for e in service.notified] == ["price"]
+    await engine.cycle()  # marked fired in memory: no second alert today
+    assert len(service.notified) == 1
+
+
+def test_logging_configured_at_startup_not_import(monkeypatch):
+    import logging
+
+    import pm.api.app as appmod
+
+    calls = []
+    monkeypatch.setattr(logging, "basicConfig", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(appmod, "_logging_configured", False)
+    app = appmod.create_app(make_settings(database_url=""))
+    assert calls == []
+    with TestClient(app):
+        pass
+    with TestClient(app):
+        pass
+    assert calls == [{"level": logging.INFO,
+                      "format": "%(asctime)s %(levelname)s %(name)s: %(message)s"}]
+
+async def test_build_deps_wires_cache_and_db_monitor():
+    import httpx
+
+    import pm.api.app as appmod
+    from pm.alerts.db_watch import DbOutageMonitor
+    from pm.api.wiring import LastKnown
+
+    async with httpx.AsyncClient() as http:
+        deps = appmod.build_deps(make_settings(database_url="postgresql://x@127.0.0.1:1/x"),
+                                 appmod.DbHandle(), http)
+        assert isinstance(deps.last_known, LastKnown)
+        assert isinstance(deps.db_monitor, DbOutageMonitor)
+        no_db = appmod.build_deps(make_settings(database_url=""), appmod.DbHandle(), http)
+        assert no_db.db_monitor is None
+
+def test_add_entry_rejects_opening_position():
+    ledger = FakeLedger()
+    with client_for(make_deps(ledger=ledger)) as c:
+        r = c.post("/api/ledger", json={"entry_type": "OPENING_POSITION",
+                                        "trade_date": "2026-12-02", "symbol": "LUCK",
+                                        "quantity": "10", "price": "500"})
+        assert r.status_code == 422
+        assert ledger.entries == []
+        # the dedicated route still records opening positions
+        r = c.post("/api/ledger/opening", json={
+            "cash": "0", "trade_date": "2026-12-01",
+            "holdings": [{"symbol": "LUCK", "shares": "10", "avg_cost": "500"}]})
+        assert r.status_code == 201
+        assert [e.entry_type for e in ledger.entries] == ["OPENING_POSITION"]

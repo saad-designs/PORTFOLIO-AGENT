@@ -35,9 +35,11 @@ _READ_ONLY = "set transaction read only"
 
 
 class EntryIn(BaseModel):
+    """One ledger entry. OPENING_POSITION is deliberately absent: opening positions are
+    recorded only once, through /api/ledger/opening (sending it here is a 422)."""
     model_config = ConfigDict(extra="forbid")
-    entry_type: Literal["OPENING_POSITION", "BUY", "SELL", "DEPOSIT", "WITHDRAWAL",
-                        "DIVIDEND", "FEE", "BONUS_SHARES", "ADJUSTMENT"]
+    entry_type: Literal["BUY", "SELL", "DEPOSIT", "WITHDRAWAL", "DIVIDEND", "FEE",
+                        "BONUS_SHARES", "ADJUSTMENT"]
     trade_date: date
     symbol: str | None = None
     quantity: Decimal | None = None

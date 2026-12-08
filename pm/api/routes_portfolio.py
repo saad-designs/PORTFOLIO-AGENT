@@ -9,7 +9,7 @@ from pm.ledger.compute import compute_ledger
 from pm.ledger.models import LedgerError
 from pm.market_calendar import session_state
 from pm.portfolio.valuation import value_portfolio
-from pm.store.db import DatabaseUnavailable
+from pm.store.db import DB_ERRORS
 
 router = APIRouter(dependencies=[Depends(require_login)])
 WATCHLIST_KEY = "watchlist"
@@ -23,17 +23,26 @@ async def portfolio_view(deps: AppDeps) -> dict:
         return {**base, "data_status": status, "data_error": error, "holdings": [],
                 "totals": None, "warnings": []}
 
+    cache = deps.last_known
+    status, error, data_as_of = "ok", None, now
     try:
         entries = await deps.repos.ledger.list_entries()
-    except DatabaseUnavailable as e:
-        return empty("unavailable", str(e) or "database unavailable")
+    except DB_ERRORS as e:
+        error = str(e) or "database unavailable"
+        if cache is None or cache.entries is None:
+            return {**empty("unavailable", error), "data_as_of": None}
+        # DB down: last known holdings + live quotes, clearly labelled as cached
+        entries, status, data_as_of = cache.entries, "cached", cache.entries_at
+    else:
+        if cache is not None:
+            cache.set_entries(entries, now)
     try:
         state = compute_ledger(entries)
     except LedgerError as e:
-        return empty("error", e.message)
+        return {**empty("error", e.message), "data_as_of": data_as_of}
     view = value_portfolio(state, deps.engine.latest)
-    return {**base, **view, "data_status": "ok", "data_error": None,
-            "warnings": list(state.warnings)}
+    return {**base, **view, "data_status": status, "data_error": error,
+            "data_as_of": data_as_of, "warnings": list(state.warnings)}
 
 
 @router.get("/api/portfolio")

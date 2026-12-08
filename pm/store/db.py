@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, OperationalError
 from psycopg_pool import AsyncConnectionPool, PoolClosed, PoolTimeout
 
 log = logging.getLogger(__name__)
@@ -17,6 +17,10 @@ _MIGRATE_LOCK_KEY = 7_302_001  # arbitrary app-specific advisory lock id
 
 class DatabaseUnavailable(RuntimeError):
     """The database could not be reached (down, wrong URL, out of connections)."""
+
+
+# Errors that mean "the database is unreachable right now" (as opposed to bad data / bugs).
+DB_ERRORS: tuple[type[BaseException], ...] = (DatabaseUnavailable, OperationalError)
 
 
 class Database:
