@@ -62,7 +62,7 @@ function setLoginError(text) {
   if (p) { p.textContent = text; p.hidden = false; }
 }
 
-onAuthRequired(() => showLogin());
+onAuthRequired(() => { portfolio.reset(); showLogin(); });
 
 // ---------------------------------------------------------------- shell + router
 function parseHash() {
@@ -88,6 +88,7 @@ function renderView() {
 
 async function logout() {
   try { await api("/api/logout", { method: "POST" }); } catch (e) { /* cookie may already be gone */ }
+  portfolio.reset();
   requireLogin();
 }
 

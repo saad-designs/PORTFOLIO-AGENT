@@ -1,12 +1,14 @@
 """Alert rules, alert history and Web Push subscriptions."""
 from __future__ import annotations
 
+import time
 from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from pm.alerts.rules import AlertEvent
 from pm.api.common import AppDeps, get_deps, normalize_symbol, require_login, respond
 
 router = APIRouter(dependencies=[Depends(require_login)])
@@ -56,6 +58,15 @@ async def delete_rule(rule_id: int, deps: AppDeps = Depends(get_deps)):
 @router.get("/api/alerts")
 async def list_alerts(limit: int = Query(50, ge=1, le=200), deps: AppDeps = Depends(get_deps)):
     return respond({"alerts": await deps.repos.alerts.recent(limit)})
+
+
+@router.post("/api/alerts/test")
+async def test_alert(deps: AppDeps = Depends(get_deps)):
+    """Critical, so quiet hours never suppress it and WhatsApp is always attempted."""
+    epoch_ms = time.time_ns() // 1_000_000
+    event = AlertEvent("test", "critical", f"test:{epoch_ms}", "Test alert",
+                       "If you can read this, alerts work.")
+    return respond(await deps.alert_service.notify(event))
 
 
 @router.get("/api/push/vapid-key")

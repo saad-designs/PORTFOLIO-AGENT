@@ -108,8 +108,8 @@ function mountNotifications(el) {
     <p class="muted">Alerts arrive as push notifications on this device (WhatsApp is the backup).</p>
     <p id="n-state" aria-live="polite"></p>
     <div class="row"><button class="btn primary" id="n-enable">Enable notifications</button>
-    <button class="btn" id="n-test">Test on this device</button></div>
-    <p class="muted small">The test shows a local notification only; it proves this device can display alerts, not that the server can reach it.</p></section>`;
+    <button class="btn" id="n-test">Send test alert</button></div>
+    <p id="n-result" class="small" aria-live="polite"></p></section>`;
   const state = el.querySelector("#n-state");
   const say = (t, cls = "") => { state.className = cls; state.textContent = t; };
   const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -130,10 +130,12 @@ function mountNotifications(el) {
   el.querySelector("#n-enable").addEventListener("click", async () => {
     if (!supported) { await refresh(); return; }
     try {
+      // iOS needs the permission prompt started synchronously from the tap, before any await
+      const permPromise = Notification.requestPermission();
+      const perm = await permPromise;
+      if (perm !== "granted") { say("Permission was not granted.", "err"); return; }
       const { key } = await api("/api/push/vapid-key");
       if (!key) { say("The server has no push key configured (VAPID), so notifications can't be enabled yet.", "err"); return; }
-      const perm = await Notification.requestPermission();
-      if (perm !== "granted") { say("Permission was not granted.", "err"); return; }
       const reg = await navigator.serviceWorker.register("/sw.js");
       await navigator.serviceWorker.ready;
       let sub = await reg.pushManager.getSubscription();
@@ -145,11 +147,25 @@ function mountNotifications(el) {
     }
   });
   el.querySelector("#n-test").addEventListener("click", async () => {
-    if (!supported || Notification.permission !== "granted") { say("Enable notifications first.", "err"); return; }
-    const reg = await navigator.serviceWorker.ready;
-    reg.showNotification("Portfolio Manager", { body: "Test notification: this device can show alerts.", icon: "/icon-192.png" });
-  });
-  refresh();
+    const out = el.querySelector("#n-result");
+    const btn = el.querySelector("#n-test");
+    out.className = "small"; out.textContent = "Sending…"; btn.disabled = true;
+    try {
+      const r = await api("/api/alerts/test", { method: "POST" });
+      const wa = r.whatsapp ? "sent" : "failed";
+      out.textContent = r.duplicate ? "Already sent a moment ago; try again." : `Push sent to ${r.push_sent} device(s) · WhatsApp: ${wa}`;
+      out.className = "small " + (r.push_sent > 0 || r.whatsapp ? "ok" : "err");
+      if (r.push_sent === 0 && !r.duplicate) {
+        out.textContent += ". No device received a push; enable notifications above (this device can still show a local test below).";
+        if (supported && Notification.permission === "granted") {
+          const reg = await navigator.serviceWorker.ready;
+          reg.showNotification("Portfolio Manager", { body: "Local test: this device can show alerts.", icon: "/icon-192.png" });
+        }
+      }
+    } catch (e) {
+      if (e.status !== 401) { out.textContent = `Test failed: ${e.message}`; out.className = "small err"; }
+    } finally { btn.disabled = false; }
+  });  refresh();
   return () => {};
 }
 

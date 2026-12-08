@@ -305,6 +305,7 @@ PROTECTED = [
     ("post", "/api/chat"), ("get", "/api/chat"), ("get", "/api/settings/watchlist"),
     ("put", "/api/settings/watchlist"), ("get", "/api/alert-rules"),
     ("post", "/api/alert-rules"), ("delete", "/api/alert-rules/1"), ("get", "/api/alerts"),
+    ("post", "/api/alerts/test"),
     ("get", "/api/push/vapid-key"), ("post", "/api/push/subscribe"),
     ("post", "/api/push/unsubscribe"),
 ]
@@ -823,3 +824,25 @@ def test_db_retry_connects_later(monkeypatch):
         assert len(attempts) == 3
         assert app.state.deps.db.available
         assert Prepared.migrated and fake_mark.called
+
+
+def test_test_alert_is_critical_unique_and_passes_result_through():
+    deps = make_deps()
+    result = {"push_sent": 2, "whatsapp": True, "suppressed": False}
+
+    async def notify(event):
+        deps.alert_service.notified.append(event)
+        return result
+
+    deps.alert_service.notify = notify
+    with client_for(deps) as c:
+        r1 = c.post("/api/alerts/test")
+        time.sleep(0.01)
+        r2 = c.post("/api/alerts/test")
+    assert r1.status_code == 200 and r1.json() == result
+    e1, e2 = deps.alert_service.notified
+    assert e1.severity == "critical" and e1.kind == "test"
+    assert e1.title == "Test alert" and e1.body == "If you can read this, alerts work."
+    assert e1.dedupe_key.startswith("test:") and e1.dedupe_key != e2.dedupe_key
+    with client_for(login=False) as c:
+        assert c.post("/api/alerts/test").status_code == 401

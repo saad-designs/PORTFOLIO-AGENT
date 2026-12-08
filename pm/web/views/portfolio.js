@@ -42,14 +42,20 @@ function cell(label, inner) {
 function valueOrNa(v, fmt, why, withTone = false) {
   if (v === null || v === undefined) return na(why);
   const t = fmt(v);
+  if (t === null || t === undefined) return na("unreadable value"); // never a blank cell
   return withTone ? `<span class="${tone(v)}">${esc(t)}</span>` : esc(t);
+}
+
+export function reset() {
+  last = null; lastFetchedAt = null; health = null; openReasons.clear();
 }
 
 function holdingRow(h) {
   const excluded = h.status === "suspect" || h.status === "unavailable";
   const why = excluded ? h.status : "n/a";
-  const pl = h.unrealized === null ? na(why)
-    : `<span class="${tone(h.unrealized)}">${esc(money(h.unrealized, { sign: true }))}${h.unrealized_pct !== null ? ` <small>${esc(pct(h.unrealized_pct))}</small>` : ""}</span>`;
+  const plMoney = valueOrNa(h.unrealized, (v) => money(v, { sign: true }), why, true);
+  const plPct = h.unrealized === null ? "" : ` <small>${valueOrNa(h.unrealized_pct, pct, "no cost basis")}</small>`;
+  const pl = plMoney + plPct;
   return `<li class="holding" data-sym="${esc(h.symbol)}">
     <div class="h-top">
       <b class="sym">${esc(h.symbol)}</b>
@@ -57,12 +63,12 @@ function holdingRow(h) {
       ${chip(h)}
     </div>
     <div class="h-grid">
-      ${cell("Shares", esc(qty(h.shares)))}
+      ${cell("Shares", valueOrNa(h.shares, qty, "unreadable value"))}
       ${cell("Value", valueOrNa(h.market_value, (v) => money(v), why))}
-      ${cell("Weight", valueOrNa(h.weight_pct, (v) => pct(v).replace(/^\+/, ""), why))}
+      ${cell("Weight", valueOrNa(h.weight_pct, (v) => { const s = pct(v); return s === null ? null : s.replace(/^\+/, ""); }, why))}
       ${cell("P&amp;L", pl)}
       ${cell("Today", valueOrNa(h.day_change, (v) => money(v, { sign: true }), excluded ? why : "no prior close", true))}
-      ${cell("Avg cost", esc(money(h.avg_cost)))}
+      ${cell("Avg cost", valueOrNa(h.avg_cost, (v) => money(v), "unreadable value"))}
     </div>
     ${reasonPanel(h)}
   </li>`;
@@ -79,18 +85,18 @@ function header(p) {
   } else if (t.partial) {
     main = `<div class="nw">
         <span class="lbl">Partial — excludes ${esc(t.excluded.join(", "))}</span>
-        <span class="big">${esc(money(t.market_value))}</span>
+        <span class="big">${valueOrNa(t.market_value, (v) => money(v), "unreadable value")}</span>
         <span class="sub">Net worth: ${na("needs all prices")}</span>
       </div>`;
   } else {
-    main = `<div class="nw"><span class="lbl">Net worth</span><span class="big">${esc(money(t.net_worth))}</span></div>`;
+    main = `<div class="nw"><span class="lbl">Net worth</span><span class="big">${valueOrNa(t.net_worth, (v) => money(v), "unreadable value")}</span></div>`;
   }
   const part = t && t.partial ? " <small>(priced holdings only)</small>" : "";
   const stats = t ? `
     <div class="stats">
-      ${cell("Cash", esc(money(t.cash)))}
+      ${cell("Cash", valueOrNa(t.cash, (v) => money(v), "unreadable value"))}
       ${cell("Today", valueOrNa(t.day_pnl, (v) => money(v, { sign: true }), "no prior close", true) + part)}
-      ${cell("Unrealized", `<span class="${tone(t.unrealized)}">${esc(money(t.unrealized, { sign: true }))}</span>` + part)}
+      ${cell("Unrealized", valueOrNa(t.unrealized, (v) => money(v, { sign: true }), "unreadable value", true) + part)}
     </div>` : "";
   return `<section class="card head">
     <div class="head-top">
