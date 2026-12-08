@@ -39,6 +39,7 @@ def make(func, timeout_s=5, on_failure=None):
         failures.append((name, error))
 
     runner = JobRunner(runs, on_failure or default_on_failure)
+    runner.finish_retry_delay_s = 0
     runner.register(JobSpec("j", "J", "desc", func, None, timeout_s))
     return runner, runs, failures
 
@@ -276,3 +277,114 @@ def test_register_builtin_jobs():
     assert s["backup"].cron == "30 2 * * *" and s["backup"].timeout_s == 600
     assert s["eod_close"].title == "End-of-day closes"
     assert s["backup"].title == "Nightly database backup"
+
+
+async def test_finish_retried_once_then_notifies():
+    async def job(ctx):
+        return JobResult("success", "ok")
+
+    runner, runs, failures = make(job)
+    calls = 0
+    real = runs.finish
+
+    async def flaky(*a):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ConnectionError("db blip")
+        await real(*a)
+
+    runs.finish = flaky
+    run = await runner.run_and_wait("j", "manual")
+    assert calls == 2 and run["status"] == "success" and failures == []
+
+
+async def test_finish_failing_twice_calls_on_failure():
+    async def job(ctx):
+        return JobResult("success", "ok")
+
+    runner, runs, failures = make(job)
+
+    async def broken(*a):
+        raise ConnectionError("db down")
+
+    runs.finish = broken
+    await runner.run_and_wait("j", "manual")
+    assert failures == [("j", "could not record run result: ConnectionError: db down")]
+
+
+async def test_scheduled_start_failure_notifies_manual_raises():
+    async def job(ctx):
+        return JobResult("success", "ok")
+
+    runner, runs, failures = make(job)
+
+    async def broken(*a):
+        raise ConnectionError("db down")
+
+    runs.start = broken
+    await runner._scheduled_start("j")
+    assert failures == [("j", "could not start run: ConnectionError: db down")]
+    with pytest.raises(ConnectionError):
+        await runner.start("j", "manual")
+
+
+async def test_hanging_on_failure_does_not_block_next_start():
+    async def job(ctx):
+        raise RuntimeError("x")
+
+    async def hang(name, error):
+        await asyncio.sleep(30)
+
+    runner, runs, _ = make(job, on_failure=hang)
+    runner.notify_timeout_s = 0.2
+    a = await runner.start("j", "manual")
+    for _ in range(50):
+        if runs.rows[a]["status"] == "failed":
+            break
+        await asyncio.sleep(0.01)
+    b = await runner.start("j", "manual")
+    assert b != a
+    await runner.wait(a)
+    await runner.wait(b)
+
+
+def test_pg_dump_command_keeps_password_out_of_argv():
+    from pm.jobs.builtin import pg_dump_command
+    argv, env = pg_dump_command("postgresql://pm.user:p%40ss@db.example.com:6543/postgres",
+                                {"PATH": "x"})
+    joined = " ".join(argv)
+    assert "p@ss" not in joined and "p%40ss" not in joined
+    assert env["PGPASSWORD"] == "p@ss" and env["PATH"] == "x"
+    assert argv[:3] == ["pg_dump", "--schema=pm", "--no-owner"]
+    i = argv.index("--host")
+    assert argv[i:i + 2] == ["--host", "db.example.com"]
+    assert "6543" in argv and "pm.user" in argv and "postgres" in argv
+
+
+async def test_backup_error_scrubs_bare_password(tmp_path):
+    from pm.jobs.builtin import backup_job
+
+    async def dump(u, dest):
+        raise RuntimeError("auth failed for password hunter2")
+
+    deps = BackupDeps("postgresql://u:hunter2@h/db", tmp_path, dump)
+    with pytest.raises(RuntimeError) as ei:
+        await backup_job(deps)(RunContext(1, "m"))
+    assert "hunter2" not in str(ei.value)
+
+
+async def test_backup_retention_failure_is_partial_and_keeps_new_file(tmp_path, monkeypatch):
+    from pm.jobs.builtin import backup_job
+    for i in range(1, 19):
+        (tmp_path / f"pm-202601{i:02d}.sql.gz").write_bytes(b"old")
+
+    def boom(self, missing_ok=False):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "unlink", boom)
+    deps = BackupDeps("postgresql://u:s@h/db", tmp_path, _fake_dump(),
+                      clock=lambda: datetime(2026, 12, 8, 2, 30, tzinfo=PKT))
+    res = await backup_job(deps)(RunContext(1, "m"))
+    assert res.status == "partial" and "retention" in res.summary
+    assert (tmp_path / "pm-20261208.sql.gz").exists()

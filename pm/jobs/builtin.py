@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import os
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Awaitable, Callable
+from urllib.parse import unquote, urlsplit
 
 from pm.clock import now_pkt, PKT
 from pm.jobs.runner import JobResult, JobRunner, JobSpec, RunContext
@@ -57,10 +59,38 @@ def eod_close_job(deps: EodCloseDeps):
     return run
 
 
+def pg_dump_command(url: str, environ: dict[str, str] | None = None
+                    ) -> tuple[list[str], dict[str, str]]:
+    """argv without the password, plus the subprocess env carrying PGPASSWORD."""
+    u = urlsplit(url)
+    argv = ["pg_dump", "--schema=pm", "--no-owner"]
+    if u.hostname:
+        argv += ["--host", u.hostname]
+    if u.port:
+        argv += ["--port", str(u.port)]
+    if u.username:
+        argv += ["--username", unquote(u.username)]
+    argv += ["--dbname", unquote(u.path.lstrip("/"))]
+    env = dict(os.environ if environ is None else environ)
+    if u.password:
+        env["PGPASSWORD"] = unquote(u.password)
+    return argv, env
+
+
+def _scrub(text: str, url: str) -> str:
+    text = text.replace(url, "<database-url>")
+    pw = urlsplit(url).password
+    if pw:
+        for secret in {pw, unquote(pw)}:
+            if secret:
+                text = text.replace(secret, "<redacted>")
+    return text
+
+
 async def _pg_dump_gzip(url: str, dest: Path) -> None:
+    argv, env = pg_dump_command(url)
     proc = await asyncio.create_subprocess_exec(
-        "pg_dump", "--schema=pm", "--no-owner", url,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        *argv, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     tmp = dest.with_suffix(dest.suffix + ".part")
 
@@ -98,15 +128,23 @@ def backup_job(deps: BackupDeps):
             await (deps.dump or _pg_dump_gzip)(deps.database_url, dest)
         except Exception as e:  # noqa: BLE001
             # the URL carries the DB password: scrub it and drop the chained traceback
-            msg = str(e).replace(deps.database_url, "<database-url>")
+            msg = _scrub(str(e), deps.database_url)
             raise RuntimeError(f"backup failed ({type(e).__name__}): {msg}") from None
-        old = sorted(deps.backup_dir.glob("pm-*.sql.gz"), key=lambda p: p.name, reverse=True)
-        for p in old[KEEP_BACKUPS:]:
-            p.unlink(missing_ok=True)
-            ctx.log(f"removed {p.name}")
         size = dest.stat().st_size
-        ctx.log(f"wrote {dest.name} ({size} bytes)")
-        return JobResult("success", f"wrote {dest.name} ({size} bytes)", 1)
+        summary = f"wrote {dest.name} ({size} bytes)"
+        ctx.log(summary)
+        try:
+            old = sorted(deps.backup_dir.glob("pm-*.sql.gz"), key=lambda p: p.name, reverse=True)
+            for p in old[KEEP_BACKUPS:]:
+                if p == dest:
+                    continue
+                p.unlink(missing_ok=True)
+                ctx.log(f"removed {p.name}")
+        except Exception as e:  # noqa: BLE001 - the backup itself is good
+            ctx.log(f"retention failed: {type(e).__name__}: {e}")
+            return JobResult("partial",
+                             f"{summary}; retention cleanup failed: {type(e).__name__}", 1)
+        return JobResult("success", summary, 1)
 
     return run
 
