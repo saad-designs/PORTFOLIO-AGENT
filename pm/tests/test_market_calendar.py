@@ -1,9 +1,17 @@
-﻿from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
 from pm.clock import PKT
-from pm.market_calendar import is_open, last_session_close, session_state, trading_day
+from pm import market_calendar
+from pm.market_calendar import (
+    CalendarDataError,
+    calendar_complete,
+    is_open,
+    last_session_close,
+    session_state,
+    trading_day,
+)
 
 
 def pkt(y, m, d, hh=0, mm=0):
@@ -79,6 +87,26 @@ def test_last_session_close_skips_holiday():
 
 def test_last_session_close_unverified_year_is_none():
     assert last_session_close(pkt(2028, 1, 4, 10)) is None
-    # walking back from early Jan 2027 would cross into 2026 (verified), ok;
-    # but from Jan 3 2028 walking back reaches 2027 (verified) -> still fine
+    # Mon 2028-01-03 is itself a weekday in a year missing from the file
     assert last_session_close(pkt(2028, 1, 3, 8)) is None
+
+
+def test_calendar_complete():
+    assert calendar_complete(date(2026, 6, 1)) is True
+    assert calendar_complete(date(2027, 6, 1)) is False
+    assert calendar_complete(date(2028, 6, 1)) is False
+
+
+def test_2027_state_unchanged():
+    assert session_state(pkt(2027, 3, 23, 10)) == "holiday"
+    assert session_state(pkt(2027, 6, 1, 10)) == "open"
+
+
+@pytest.mark.parametrize("content", [None, "{not json", '{"nope": 1}'])
+def test_bad_holiday_file(tmp_path, content):
+    p = tmp_path / "h.json"
+    if content is not None:
+        p.write_text(content, encoding="utf-8")
+    with pytest.raises(CalendarDataError, match="h.json"):
+        market_calendar._load(p)
+    market_calendar._reset_cache()
