@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     vapid_subject: str = ""
     whatsapp_bridge_url: str = "http://portfolio-agent:3000"
     alert_whatsapp_to: str = ""
+    ingest_token: str = ""
     git_sha: str = Field(default="dev", validation_alias="PM_GIT_SHA")
     backup_dir: str = "/backups"
 

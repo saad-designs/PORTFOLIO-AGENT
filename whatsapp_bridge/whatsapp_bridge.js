@@ -582,6 +582,9 @@ app.get('/api/trigger-sweep', async (req, res) => {
 
 // Send an alert message to the owner's own number (used by the pm app as push backup)
 app.post('/api/send-alert', async (req, res) => {
+    if (process.env.INGEST_TOKEN && req.get('x-alert-token') !== process.env.INGEST_TOKEN) {
+        return res.status(401).json({ error: 'unauthorized' });
+    }
     const text = req.body && req.body.text;
     if (typeof text !== 'string' || text.trim().length === 0 || text.length > 4000) {
         return res.status(400).json({ error: 'text is required (string, max 4000 chars)' });

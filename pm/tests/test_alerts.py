@@ -257,6 +257,41 @@ async def test_job_failed_dedupes_per_hour():
     assert len(alerts.keys) == 3
 
 
+async def test_subs_lookup_failure_still_uses_whatsapp():
+    class BadSubs(FakeSubs):
+        async def all(self):
+            raise RuntimeError("db down")
+
+    svc, _ = make(subs=BadSubs())
+    with respx.mock as m:
+        route = m.post(f"{BRIDGE}/api/send-alert").respond(200, json={"status": "sent"})
+        res = await svc.notify(ev())
+    assert route.called and res == {"push_sent": 0, "whatsapp": True, "suppressed": False}
+
+
+async def test_update_channels_failure_is_logged_only():
+    class BadAlerts(FakeAlerts):
+        async def update_channels(self, dedupe_key, channels):
+            raise RuntimeError("db down")
+
+    svc, _ = make(alerts=BadAlerts())
+    with respx.mock(assert_all_called=False):
+        res = await svc.notify(ev())
+    assert res["push_sent"] == 1
+
+
+async def test_token_header_sent_when_ingest_token_set():
+    svc, _ = make(subs=FakeSubs(endpoints=()))
+    svc._settings = settings().model_copy(update={"ingest_token": "tok"})
+    with respx.mock as m:
+        route = m.post(f"{BRIDGE}/api/send-alert").respond(200, json={"status": "sent"})
+        await svc.notify(ev())
+        assert route.calls[0].request.headers["x-alert-token"] == "tok"
+        svc._settings = settings()
+        await svc.notify(ev("normal", "k9"))
+        assert "x-alert-token" not in route.calls[1].request.headers
+
+
 async def test_job_failed_never_raises():
     alerts = FakeAlerts()
     alerts.fail = True

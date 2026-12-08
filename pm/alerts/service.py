@@ -48,14 +48,22 @@ class AlertService:
         payload = json.dumps({"title": event.title, "body": event.body,
                               "kind": event.kind, "severity": event.severity})
         sent = 0
-        for sub in await self._subs.all():
+        try:
+            subs = await self._subs.all()
+        except Exception as exc:  # noqa: BLE001 - DB trouble must not lose the alert
+            log.warning("could not load push subscriptions: %s", exc)
+            return 0
+        for sub in subs:
             try:
                 await asyncio.to_thread(self._send_push, sub, payload, s)
                 sent += 1
             except WebPushException as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 if status in (404, 410):
-                    await self._subs.delete(sub["endpoint"])
+                    try:
+                        await self._subs.delete(sub["endpoint"])
+                    except Exception as dexc:  # noqa: BLE001
+                        log.warning("could not delete dead subscription: %s", dexc)
                 else:
                     log.warning("web push failed for %s: %s", sub["endpoint"][:40], exc)
             except Exception as exc:  # noqa: BLE001 - one bad subscription must not stop the rest
@@ -64,9 +72,11 @@ class AlertService:
 
     async def _whatsapp(self, event: AlertEvent) -> bool:
         try:
+            headers = ({"x-alert-token": self._settings.ingest_token}
+                       if self._settings.ingest_token else {})
             r = await self._http.post(
                 f"{self._settings.whatsapp_bridge_url}/api/send-alert",
-                json={"text": f"{event.title}\n{event.body}"}, timeout=10.0)
+                json={"text": f"{event.title}\n{event.body}"}, headers=headers, timeout=10.0)
             r.raise_for_status()
             return True
         except Exception as exc:  # noqa: BLE001
@@ -85,7 +95,10 @@ class AlertService:
             if event.severity == "critical" or push_sent == 0:
                 whatsapp = await self._whatsapp(event)
             result = {"push_sent": push_sent, "whatsapp": whatsapp, "suppressed": False}
-        await self._alerts.update_channels(event.dedupe_key, result)
+        try:
+            await self._alerts.update_channels(event.dedupe_key, result)
+        except Exception as exc:  # noqa: BLE001 - delivery already happened
+            log.warning("could not record alert channels for %s: %s", event.dedupe_key, exc)
         return result
 
     async def job_failed(self, job: str, error: str) -> None:
