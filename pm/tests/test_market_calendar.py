@@ -1,4 +1,4 @@
-﻿from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -119,3 +119,11 @@ def test_next_session_start():
     assert next_session_start(pkt(2026, 11, 27, 17, 0)) == pkt(2026, 11, 30, 9, 32)  # weekend skip
     assert next_session_start(pkt(2026, 11, 23, 9, 32)) == pkt(2026, 11, 24, 9, 32)  # strictly after
     assert next_session_start(pkt(2035, 3, 5, 9, 0)) is None  # unverified year
+
+
+def test_holiday_file_with_bom_loads(tmp_path):
+    p = tmp_path / "h.json"
+    body = '{"years": {"2030": {"holidays": [{"date": "2030-01-07", "name": "x"}]}}}'
+    p.write_bytes(b"\xef\xbb\xbf" + body.encode("utf-8"))
+    data = market_calendar._load(p)
+    assert data[2030][0] == frozenset({date(2030, 1, 7)}) and data[2030][1] is True

@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from pm.clock import now_pkt, PKT
 from pm.jobs.runner import JobResult, JobRunner, JobSpec, RunContext
-from pm.market_calendar import trading_day
+from pm.market_calendar import calendar_complete, trading_day
 from pm.prices.models import VerifiedQuote
 
 KEEP_BACKUPS = 14
@@ -25,6 +25,15 @@ class EodCloseDeps:
     latest_quotes: Callable[[], dict[str, VerifiedQuote]]
     save_close: Callable[[str, date, Decimal], Awaitable[None]]
     clock: Callable[[], datetime] = now_pkt
+
+
+def _any_dated(quotes: dict[str, VerifiedQuote], symbols: list[str], day: date) -> bool:
+    for sym in symbols:
+        vq = quotes.get(sym)
+        q = vq.quote if vq is not None else None
+        if q is not None and q.as_of is not None and q.as_of.astimezone(PKT).date() == day:
+            return True
+    return False
 
 
 def eod_close_job(deps: EodCloseDeps):
@@ -53,6 +62,11 @@ def eod_close_job(deps: EodCloseDeps):
             ctx.log(summary)
         if not held:
             return JobResult("skipped", "no held symbols")
+        if not saved and not calendar_complete(today) and not _any_dated(quotes, held, today):
+            # this year's holiday list is incomplete: no price dated today most likely
+            # means an unlisted holiday, not a broken feed
+            return JobResult("skipped", f"possible unlisted holiday: no quote dated {today} "
+                                        f"and the {today.year} PSX calendar is incomplete")
         status = "success" if not missing else ("partial" if saved else "failed")
         return JobResult(status, summary, saved)
 

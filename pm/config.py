@@ -14,7 +14,9 @@ class Settings(BaseSettings):
     session_secret: str = Field(default="", validation_alias="PM_SESSION_SECRET")
     domain: str = Field(default="", validation_alias="PM_DOMAIN")
     groq_api_key: str = ""
-    google_api_key: str = ""
+    google_api_key: str = Field(
+        default="", validation_alias=AliasChoices("GOOGLE_API_KEY", "GEMINI_API_KEY")
+    )
     groq_max_input_tokens: int = 5500
     vapid_public_key: str = ""
     vapid_private_key: str = ""

@@ -226,6 +226,39 @@ async def test_eod_close_all_partial_none():
     assert res.status == "failed" and saved == []
 
 
+async def test_eod_close_incomplete_calendar_no_quote_today_is_possible_holiday():
+    from pm.jobs.builtin import eod_close_job
+    day = date(2027, 3, 10)  # Wednesday in 2027, whose holiday list is incomplete
+    earlier = datetime(2027, 3, 9, 15, 29, tzinfo=PKT)
+    saved = []
+    quotes = {"OGDC": _vq("OGDC", "stale", earlier), "SYS": _vq("SYS", "unavailable")}
+    res = await eod_close_job(_eod(day, {"OGDC", "SYS"}, quotes, saved))(RunContext(1, "m"))
+    assert res.status == "skipped" and "possible unlisted holiday" in res.summary
+    assert saved == []
+
+
+async def test_eod_close_incomplete_calendar_with_quote_today_still_fails_when_unusable():
+    from pm.jobs.builtin import eod_close_job
+    day = date(2027, 3, 10)
+    today = datetime(2027, 3, 10, 15, 29, tzinfo=PKT)
+    saved = []
+    quotes = {"OGDC": _vq("OGDC", "suspect", today)}
+    res = await eod_close_job(_eod(day, {"OGDC"}, quotes, saved))(RunContext(1, "m"))
+    assert res.status == "failed"
+    quotes = {"OGDC": _vq("OGDC", "closed", today)}
+    res = await eod_close_job(_eod(day, {"OGDC"}, quotes, saved))(RunContext(1, "m"))
+    assert res.status == "success" and saved == [("OGDC", day, Decimal("10.5"))]
+
+
+async def test_eod_close_complete_calendar_no_quote_today_still_fails():
+    from pm.jobs.builtin import eod_close_job
+    day = date(2026, 12, 8)
+    saved = []
+    quotes = {"SYS": _vq("SYS", as_of=datetime(2026, 12, 7, 15, 0, tzinfo=PKT))}
+    res = await eod_close_job(_eod(day, {"SYS"}, quotes, saved))(RunContext(1, "m"))
+    assert res.status == "failed"
+
+
 def _fake_dump(content=b"sql"):
     async def dump(url, dest: Path):
         dest.write_bytes(content)

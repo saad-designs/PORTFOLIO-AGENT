@@ -8,7 +8,8 @@ from pm.clock import now_pkt
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    for k in ("PM_DATABASE_URL", "SUPABASE_DB_URL", "PM_PASSWORD_HASH", "PM_SESSION_SECRET"):
+    for k in ("PM_DATABASE_URL", "SUPABASE_DB_URL", "PM_PASSWORD_HASH", "PM_SESSION_SECRET",
+              "GOOGLE_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(k, raising=False)
     config.get_settings.cache_clear()
     yield
@@ -38,3 +39,12 @@ def test_defaults_do_not_crash_when_env_unset():
 
 def test_now_pkt_is_karachi_aware():
     assert now_pkt().utcoffset() == timedelta(hours=5)
+
+
+def test_google_api_key_accepts_gemini_api_key(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gem")
+    assert config.get_settings().google_api_key == "gem"
+    config.get_settings.cache_clear()
+    monkeypatch.setenv("GOOGLE_API_KEY", "goo")
+    assert config.get_settings().google_api_key == "goo"  # GOOGLE_API_KEY wins
+    assert config.Settings(google_api_key="direct").google_api_key == "direct"

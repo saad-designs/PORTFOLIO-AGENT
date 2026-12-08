@@ -35,7 +35,7 @@ def _load(path: Path | None = None) -> dict[int, tuple[frozenset[date], bool]]:
         return _cache
     target = Path(path) if path is not None else _HOLIDAY_FILE
     try:
-        with open(target, encoding="utf-8") as f:
+        with open(target, encoding="utf-8-sig") as f:  # tolerate a BOM from Windows editors
             raw = json.load(f)
         data = {
             int(year): (

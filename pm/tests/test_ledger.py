@@ -193,3 +193,47 @@ def test_validate_entry_standalone():
     st = LedgerState(positions={}, cash=D(0), realized_pnl=D(0), net_deposits=D(0), warnings=[])
     with pytest.raises(LedgerError):
         validate_entry(e("BONUS_SHARES", 9, symbol="X", quantity=D(1)), st)
+
+
+def test_multi_buy_averages_cost_including_fees():
+    st = compute_ledger([
+        e("BUY", 1, symbol="ENGRO", quantity=D(100), price=D(10), fees=D(5)),
+        e("BUY", 2, symbol="ENGRO", quantity=D(50), price=D(13), fees=D(3)),
+    ])
+    p = st.positions["ENGRO"]
+    assert p.shares == D(150)
+    assert p.avg_cost == (D(1005) + D(653)) / D(150)
+    assert p.invested == D(1658)
+    assert st.cash == D(-1658)
+
+
+def test_positive_adjustment_quantity_keeps_invested_value():
+    adj = e("ADJUSTMENT", 3, symbol="ENGRO", quantity=D(25), note="transfer in from CDC")
+    st = compute_ledger([buy100(), adj])
+    p = st.positions["ENGRO"]
+    assert p.shares == D(125)
+    assert p.avg_cost == D(1005) / D(125)
+    assert p.invested == D(1005)
+    assert st.cash == D(-1005)
+
+
+def test_bonus_after_opening_position():
+    op = e("OPENING_POSITION", 1, symbol="LUCK", quantity=D(10), price=D(500))
+    bonus = e("BONUS_SHARES", 2, symbol="LUCK", quantity=D(2))
+    st = compute_ledger([op, bonus])
+    p = st.positions["LUCK"]
+    assert p.shares == D(12)
+    assert p.avg_cost == D(5000) / D(12)
+    assert st.cash == D(0)
+
+
+def test_sell_after_opening_position_realizes_against_opening_cost():
+    op = e("OPENING_POSITION", 1, symbol="LUCK", quantity=D(10), price=D(500))
+    sell = e("SELL", 2, symbol="LUCK", quantity=D(4), price=D(550), fees=D(10))
+    st = compute_ledger([op, sell])
+    p = st.positions["LUCK"]
+    assert p.shares == D(6) and p.avg_cost == D(500)
+    assert st.realized_pnl == D(2200) - D(10) - D(2000)
+    assert st.cash == D(2190)
+    with pytest.raises(LedgerError):
+        compute_ledger([op, e("SELL", 2, symbol="LUCK", quantity=D(11), price=D(550))])

@@ -37,6 +37,15 @@ DEFAULT_COOLDOWN = 60
 DISABLE_SECONDS = 24 * 3600
 TIMEOUT = 30.0
 _VERSION = re.compile(r"gemini-(\d+(?:\.\d+)*)-")
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_THINK_OPEN = re.compile(r"<think>.*\Z", re.DOTALL | re.IGNORECASE)  # cut off mid-thought
+
+
+def strip_think(text: str) -> str:
+    """Remove reasoning blocks (<think>...</think>) some models put in the reply."""
+    text = _THINK.sub("", text)
+    text = _THINK_OPEN.sub("", text)
+    return text.strip()
 
 
 @dataclass
@@ -44,6 +53,7 @@ class LLMReply:
     text: str
     provider: str
     model: str
+    truncated: bool = False  # the provider stopped at the output-token limit
 
 
 class LLMUnavailable(RuntimeError):
@@ -168,7 +178,7 @@ class LLMRouter:
         return names
 
     # ---- completion --------------------------------------------------
-    async def complete(self, system: str, messages: list[dict], max_output_tokens: int = 900) -> LLMReply:
+    async def complete(self, system: str, messages: list[dict], max_output_tokens: int = 1500) -> LLMReply:
         est = (len(system) + sum(len(m.get("content", "")) for m in messages)) / 4
         tried: set[str] = set()
         if self._provider_on("groq", self._s.groq_api_key) and est <= self._s.groq_max_input_tokens:
@@ -193,7 +203,7 @@ class LLMRouter:
         tried.add(model)
         self._count(model, "calls")
         try:
-            text = await call(model)
+            text, truncated = await call(model)
         except _Skip:
             self._count(model, "failures")
             return None
@@ -201,7 +211,7 @@ class LLMRouter:
             log.warning("%s %s failed: %s", provider, model, type(exc).__name__)
             self._count(model, "failures")
             return None
-        return LLMReply(text=text, provider=provider, model=model)
+        return LLMReply(text=text, provider=provider, model=model, truncated=truncated)
 
     def _handle_error(self, provider: str, model: str, r: httpx.Response) -> None:
         code = r.status_code
@@ -223,19 +233,20 @@ class LLMRouter:
         # 413 and everything else: skip for this request only
         raise _Skip()
 
-    async def _call_groq(self, model, system, messages, max_tokens) -> str:
+    async def _call_groq(self, model, system, messages, max_tokens) -> tuple[str, bool]:
         body = {"model": model, "messages": [{"role": "system", "content": system}, *messages],
                 "max_tokens": max_tokens, "temperature": 0.2}
         r = await self._http.post(f"{GROQ_BASE}/chat/completions", json=body, timeout=TIMEOUT,
                                   headers={"Authorization": f"Bearer {self._s.groq_api_key}"})
         if r.status_code != 200:
             self._handle_error("groq", model, r)
-        text = (r.json()["choices"][0]["message"].get("content") or "").strip()
+        choice = r.json()["choices"][0]
+        text = strip_think(choice["message"].get("content") or "")
         if not text:
             raise _Skip()
-        return text
+        return text, choice.get("finish_reason") == "length"
 
-    async def _call_gemini(self, model, system, messages, max_tokens) -> str:
+    async def _call_gemini(self, model, system, messages, max_tokens) -> tuple[str, bool]:
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "model" if m["role"] == "assistant" else "user",
@@ -246,8 +257,10 @@ class LLMRouter:
                                   headers={"x-goog-api-key": self._s.google_api_key})
         if r.status_code != 200:
             self._handle_error("gemini", model, r)
-        parts = r.json()["candidates"][0]["content"]["parts"]
-        text = "".join(p.get("text", "") for p in parts).strip()
+        cand = r.json()["candidates"][0]
+        parts = cand["content"]["parts"]
+        # skip "thought" parts (Gemini thinking summaries) and <think> blocks
+        text = strip_think("".join(p.get("text", "") for p in parts if not p.get("thought")))
         if not text:
             raise _Skip()
-        return text
+        return text, cand.get("finishReason") == "MAX_TOKENS"

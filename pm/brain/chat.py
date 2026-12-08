@@ -19,6 +19,7 @@ How to answer:
 - Be concise and plain. Suggestions are allowed but are not financial guarantees; state the reasoning and the data it rests on."""
 
 MAX_CONTEXT_CHARS = 12000  # ~3,000 tokens
+TRUNCATED_NOTE = "\n\n_(reply was cut short — ask me to continue)_"
 HISTORY_LIMIT = 10
 _AS_OF = re.compile(r"as_of[= ]([^\s)]+)")
 
@@ -125,7 +126,12 @@ class BrainChat:
         messages = (history + [{"role": "user", "content": question}])[-(HISTORY_LIMIT + 1):]
         system = f"{SYSTEM_PROMPT}\n\n{context}"
         reply = await self._router.complete(system, messages)  # LLMUnavailable propagates
-        await self._chats.add("assistant", reply.text, reply.model)
+        text = reply.text
+        truncated = bool(getattr(reply, "truncated", False))
+        if truncated:
+            text += TRUNCATED_NOTE
+        await self._chats.add("assistant", text, reply.model)
         m = _AS_OF.search(context)
         as_of = m.group(1) if m else None
-        return {"reply": reply.text, "model": reply.model, "provider": reply.provider, "context_as_of": as_of}
+        return {"reply": text, "model": reply.model, "provider": reply.provider,
+                "context_as_of": as_of, "truncated": truncated}

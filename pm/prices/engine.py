@@ -1,4 +1,4 @@
-﻿"""Price engine: fetch PSX + TradingView quotes, classify, keep latest in memory, persist,
+"""Price engine: fetch PSX + TradingView quotes, classify, keep latest in memory, persist,
 record `prices` job runs and raise alerts when the feed breaks during market hours."""
 import asyncio
 import logging

@@ -87,15 +87,16 @@ class FakeChats:
 
 
 class FakeRouter:
-    def __init__(self, fail=False):
+    def __init__(self, fail=False, truncated=False):
         self.fail = fail
+        self.truncated = truncated
         self.calls = []
 
-    async def complete(self, system, messages, max_output_tokens=900):
+    async def complete(self, system, messages, max_output_tokens=1500):
         self.calls.append((system, messages, chats_snapshot(self.chats)))
         if self.fail:
             raise LLMUnavailable("down")
-        return LLMReply(text="answer", provider="groq", model="m1")
+        return LLMReply(text="answer", provider="groq", model="m1", truncated=self.truncated)
 
 
 def chats_snapshot(chats):
@@ -108,7 +109,7 @@ async def test_answer_persists_messages():
     router.chats = chats
     out = await BrainChat(router, chats).answer("what now?", "CTX as_of=2026-12-08T11:00:00+05:00")
     assert out == {"reply": "answer", "model": "m1", "provider": "groq",
-                   "context_as_of": "2026-12-08T11:00:00+05:00"}
+                   "context_as_of": "2026-12-08T11:00:00+05:00", "truncated": False}
     assert chats.rows[-2]["role"] == "user" and chats.rows[-2]["content"] == "what now?"
     assert chats.rows[-1] == {"role": "assistant", "content": "answer", "model": "m1"}
     system, messages, seen = router.calls[0]
@@ -125,3 +126,12 @@ async def test_llm_unavailable_stores_no_assistant_message():
     with pytest.raises(LLMUnavailable):
         await BrainChat(router, chats).answer("hi", "ctx")
     assert [r["role"] for r in chats.rows] == ["user"]
+
+async def test_truncated_reply_gets_continue_note():
+    chats = FakeChats()
+    router = FakeRouter(truncated=True)
+    router.chats = chats
+    out = await BrainChat(router, chats).answer("long one", "ctx")
+    assert out["truncated"] is True
+    assert out["reply"] == "answer\n\n_(reply was cut short — ask me to continue)_"
+    assert chats.rows[-1]["content"] == out["reply"]

@@ -272,3 +272,57 @@ async def test_no_keys_raises():
     with pytest.raises(LLMUnavailable):
         await router.complete("sys", MSGS)
     await http.aclose()
+
+# ---- truncation and <think> blocks (item 16) ----
+
+@respx.mock
+async def test_groq_finish_reason_length_marks_truncated_and_think_stripped():
+    respx.get(GROQ_MODELS).mock(return_value=groq_catalog("openai/gpt-oss-120b"))
+    route = respx.post(GROQ_CHAT).mock(return_value=httpx.Response(200, json={"choices": [{
+        "message": {"content": "<think>reasoning\nmore</think>\nThe answer"},
+        "finish_reason": "length"}]}))
+    router, http = await make()
+    r = await router.complete("sys", MSGS)
+    assert r.text == "The answer" and r.truncated is True
+    assert __import__("json").loads(route.calls.last.request.content)["max_tokens"] == 1500
+    route.mock(return_value=httpx.Response(200, json={"choices": [{
+        "message": {"content": "Full"}, "finish_reason": "stop"}]}))
+    r = await router.complete("sys", MSGS)
+    assert r.text == "Full" and r.truncated is False
+    await http.aclose()
+
+
+@respx.mock
+async def test_gemini_max_tokens_marks_truncated():
+    respx.get(GEM_MODELS).mock(return_value=gem_catalog("gemini-3.8-flash"))
+    gem = respx.post(gem_gen("gemini-3.8-flash")).mock(return_value=httpx.Response(200, json={
+        "candidates": [{"content": {"parts": [{"text": "Half an ans"}]},
+                        "finishReason": "MAX_TOKENS"}]}))
+    router, http = await make(groq_api_key="")
+    r = await router.complete("sys", MSGS)
+    assert r.provider == "gemini" and r.text == "Half an ans" and r.truncated is True
+    body = __import__("json").loads(gem.calls.last.request.content)
+    assert body["generationConfig"]["maxOutputTokens"] == 1500
+    gem.mock(return_value=httpx.Response(200, json={
+        "candidates": [{"content": {"parts": [{"text": "Done"}]}, "finishReason": "STOP"}]}))
+    assert (await router.complete("sys", MSGS)).truncated is False
+    await http.aclose()
+
+
+def test_strip_think_handles_unclosed_and_multiple_blocks():
+    from pm.llm.router import strip_think
+    assert strip_think("<think>a</think>x<THINK>b</THINK> y") == "x y"
+    assert strip_think("answer <think>cut off mid tho") == "answer"
+    assert strip_think("<think>only thinking</think>") == ""
+
+
+@respx.mock
+async def test_reply_that_is_only_thinking_falls_through_to_next_model():
+    respx.get(GROQ_MODELS).mock(return_value=groq_catalog("openai/gpt-oss-120b"))
+    respx.post(GROQ_CHAT).mock(return_value=groq_ok("<think>hmm</think>"))
+    respx.get(GEM_MODELS).mock(return_value=gem_catalog("gemini-3.8-flash"))
+    respx.post(gem_gen("gemini-3.8-flash")).mock(return_value=gem_ok("real"))
+    router, http = await make()
+    r = await router.complete("sys", MSGS)
+    assert (r.provider, r.text) == ("gemini", "real")
+    await http.aclose()
