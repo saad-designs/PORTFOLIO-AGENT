@@ -49,5 +49,5 @@ jobs:
           printf 'PLACEHOLDER=1\n' > "$RUNNER_TEMP/old.env"
           printf 'PM_DOMAIN=example.duckdns.org\nDUCKDNS_SUBDOMAIN=example\nDUCKDNS_TOKEN=placeholder\n' > "$RUNNER_TEMP/pm.env"
           PM_OLD_ENV="$RUNNER_TEMP/old.env" PM_ENV="$RUNNER_TEMP/pm.env" \
-            docker compose -p pm -f deploy/compose.pm.yml config -q
+            docker compose --env-file "$RUNNER_TEMP/pm.env" -p pm -f deploy/compose.pm.yml config -q
           bash -n deploy/pm-updater.sh

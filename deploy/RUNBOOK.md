@@ -158,10 +158,6 @@ sudo cp ~/pm-deploy/deploy/pm-updater.service ~/pm-deploy/deploy/pm-updater.time
 ```
 
 ```
-chmod +x ~/pm-deploy/deploy/pm-updater.sh
-```
-
-```
 sudo systemctl daemon-reload
 ```
 
@@ -193,10 +189,10 @@ You want to see a line ending in `deployed <long commit id>`. Lines you may see 
 The very first time, DuckDNS and the certificate need a minute or two. Check that everything is running:
 
 ```
-docker compose -p pm -f ~/pm-deploy/deploy/compose.pm.yml ps
+PM_TAG=$(cat ~/pm-deploy/.deployed_sha) docker compose --env-file ~/pm-deploy/pm.env -p pm -f ~/pm-deploy/deploy/compose.pm.yml ps
 ```
 
-(If that complains that `PM_TAG` is not set, add `PM_TAG=x` in front of it: `PM_TAG=x docker compose -p pm -f ...`. It is only used to start the app, not to look at it.)
+(The first part of the command just tells Docker which version is current; it only works after the first successful deploy.)
 
 ## Part 2 - First use
 
@@ -211,10 +207,8 @@ docker compose -p pm -f ~/pm-deploy/deploy/compose.pm.yml ps
 ### Checking status
 
 ```
-docker compose -p pm -f ~/pm-deploy/deploy/compose.pm.yml ps
+PM_TAG=$(cat ~/pm-deploy/.deployed_sha) docker compose --env-file ~/pm-deploy/pm.env -p pm -f ~/pm-deploy/deploy/compose.pm.yml ps
 ```
-
-(Add `PM_TAG=x ` in front if it complains about `PM_TAG`.)
 
 App log (last 100 lines):
 
@@ -242,32 +236,47 @@ tail -n 30 ~/pm-deploy/deploy.log
 
 ### Manual rollback
 
-First find the older version you want. This lists the stored versions, newest first (the long TAG is a commit id):
+First find the older version you want. This lists the stored versions, newest first (the long TAG is a commit id). Pick the one that used to work and copy its TAG:
 
 ```
 docker images pm-api
 ```
 
-Stop the updater from fighting you, start that version, and mark it as the current one. Replace `OLDTAG` with the TAG from the list, in all three commands below:
+Stop the updater so it does not interfere while you work:
 
 ```
 sudo systemctl stop pm-updater.timer
 ```
 
+Tell the updater never to deploy the bad version again. Replace `BADTAG` with the TAG of the newest (bad) version from the list:
+
 ```
-cd ~/pm-deploy && PM_TAG=OLDTAG docker compose -p pm -f deploy/compose.pm.yml up -d
+echo BADTAG >> ~/pm-deploy/.failed_shas
 ```
+
+Go back to the old version of the files and start the old version. Replace `OLDTAG` with the TAG you picked, in both commands:
+
+```
+cd ~/pm-deploy && git checkout --force --detach OLDTAG
+```
+
+```
+cd ~/pm-deploy && PM_TAG=OLDTAG docker compose --env-file ~/pm-deploy/pm.env -p pm -f deploy/compose.pm.yml up -d
+```
+
+Record it as the current version:
 
 ```
 echo OLDTAG > ~/pm-deploy/.deployed_sha
 ```
 
-The updater will try to move forward again as soon as a newer commit passes CI. To keep the old version until you decide otherwise, leave the timer stopped. To resume automatic updates:
+Start the updater again:
 
 ```
 sudo systemctl start pm-updater.timer
 ```
 
+Because the bad version is on the "never again" list, the updater leaves things as they are and only moves forward when a newer commit on `main` passes its tests.
 ### Retrying a commit that was skipped
 
 A commit that failed CI or failed to build or start is remembered and not tried again. If you are sure it should be retried (for example a temporary network error during build), clear the list:
@@ -285,4 +294,19 @@ After you are happy with the new app, you can stop exposing the old app's port 8
 - Logins last 30 days. The only way to sign every device out at once is to change `PM_SESSION_SECRET` in `pm.env` and redeploy (or restart the app).
 - Quiet hours are 22:00 to 08:00 Pakistan time: normal alerts are held back during that time; only critical alerts come through.
 - Alerts cannot be sent while the database itself is down (the app has nowhere to record them). The app shows the problem when it can, and the health status turns to "degraded" or "down".
-- Changing `pm.env` takes effect when the app is next restarted or redeployed: `cd ~/pm-deploy && PM_TAG=$(cat .deployed_sha) docker compose -p pm -f deploy/compose.pm.yml up -d --force-recreate`.
+- Changing `pm.env` takes effect when the app is next restarted or redeployed: `cd ~/pm-deploy && PM_TAG=$(cat .deployed_sha) docker compose --env-file pm.env -p pm -f deploy/compose.pm.yml up -d --force-recreate`.
+- If the database is briefly down while a new version is being checked, the check can fail and that commit is put on the "never again" list (`.failed_shas`), and the old version is restored. Once the database is back, clear the list so the updater tries the commit again:
+
+  ```
+  : > ~/pm-deploy/.failed_shas
+  ```
+
+- If a new version of `pm-updater.service` or `pm-updater.timer` arrives with an update, the server does not pick it up by itself. Copy them again and reload systemd:
+
+  ```
+  sudo cp ~/pm-deploy/deploy/pm-updater.service ~/pm-deploy/deploy/pm-updater.timer /etc/systemd/system/
+  ```
+
+  ```
+  sudo systemctl daemon-reload
+  ```

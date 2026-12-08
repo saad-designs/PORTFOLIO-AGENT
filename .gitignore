@@ -40,3 +40,11 @@ whatsapp_bridge/.wwebjs_cache/
 node_modules/
 whatsapp_bridge/node_modules/
 .superpowers/
+# pm deploy checkout state (server only)
+pm.env
+deploy.log
+build.log
+.failed_shas
+.last_msg
+.lock
+.deployed_sha

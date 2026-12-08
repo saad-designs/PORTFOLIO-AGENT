@@ -7,4 +7,5 @@ Wants=network-online.target
 Type=oneshot
 User=ubuntu
 WorkingDirectory=/home/ubuntu/pm-deploy
-ExecStart=/home/ubuntu/pm-deploy/deploy/pm-updater.sh
+TimeoutStartSec=45min
+ExecStart=/bin/bash /home/ubuntu/pm-deploy/deploy/pm-updater.sh

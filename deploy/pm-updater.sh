@@ -28,7 +28,7 @@ log_once() {
 }
 
 dc() {
-  docker compose -p pm -f "$DIR/deploy/compose.pm.yml" "$@"
+  docker compose --env-file "$PM_ENV_FILE" -p pm -f "$DIR/deploy/compose.pm.yml" "$@"
 }
 
 # Prints one of: success, failure, pending, none, unknown
@@ -72,6 +72,14 @@ prune_images() {
   docker image prune -f >/dev/null 2>&1 || true
 }
 
+# Recreate caddy when its config directory differs between two commits (bind mount is a directory,
+# so a checkout is visible, but Caddy only loads it at start).
+caddy_refresh() {
+  if ! git diff --quiet "$1" "$2" -- deploy/caddy 2>/dev/null; then
+    dc up -d --force-recreate caddy >/dev/null 2>&1 || true
+  fi
+}
+
 rollback() {
   local prev="$1" sha="$2"
   if [ -z "$prev" ]; then
@@ -80,12 +88,14 @@ rollback() {
     return 0
   fi
   export PM_TAG="$prev"
+  git checkout --quiet --force --detach "$prev" || true
   if ! docker image inspect "pm-api:$prev" >/dev/null 2>&1; then
     dc stop pm-api >/dev/null 2>&1 || true
     log "deploy failed for $sha, previous image $prev is gone, cannot roll back"
     return 0
   fi
   if dc up -d >/dev/null 2>&1; then
+    caddy_refresh "$sha" "$prev"
     if dc exec -T pm-api python -m pm.smoke --url http://127.0.0.1:8001 --timeout 60 \
         >> "$DIR/build.log" 2>&1; then
       log "deploy failed for $sha, rolled back to $prev"
@@ -114,7 +124,7 @@ main() {
     exit 0
   fi
 
-  if ! git fetch --quiet origin main; then
+  if ! git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 fetch --quiet origin main; then
     log_once "git fetch failed, will retry"
     exit 0
   fi
@@ -168,9 +178,8 @@ main() {
       && dc exec -T pm-api python -m pm.smoke --url http://127.0.0.1:8001 --timeout 90 \
          >> "$DIR/build.log" 2>&1; then
     printf '%s\n' "$SHA" > "$DEPLOYED_FILE"
-    # Pick up any Caddyfile change; harmless if nothing changed.
-    dc exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
-    prune_images
+    if [ -n "$PREV" ]; then caddy_refresh "$PREV" "$SHA"; fi
+    prune_images || true
     log "deployed $SHA"
   else
     remember_failed "$SHA"

@@ -1,4 +1,5 @@
 # Project name: pm   (always run with: docker compose -p pm -f deploy/compose.pm.yml ...)
+# Always pass: --env-file <pm.env>   (source for PM_DOMAIN / DUCKDNS_* interpolation)
 # Required in the shell: PM_TAG (the image tag to run, normally a git SHA).
 # Optional: PM_OLD_ENV (old app .env path), PM_ENV (pm.env path).
 services:
@@ -17,13 +18,13 @@ services:
 
   caddy:
     image: caddy:2.8.4
-    env_file:
-      - ${PM_ENV:-/home/ubuntu/pm-deploy/pm.env}
+    environment:
+      PM_DOMAIN: ${PM_DOMAIN:?set PM_DOMAIN in pm.env}
     ports:
       - "80:80"
       - "443:443"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy:/etc/caddy:ro
       - caddy-data:/data
       - caddy-config:/config
     networks:
@@ -33,8 +34,9 @@ services:
 
   duckdns:
     image: curlimages/curl:8.11.1
-    env_file:
-      - ${PM_ENV:-/home/ubuntu/pm-deploy/pm.env}
+    environment:
+      DUCKDNS_SUBDOMAIN: ${DUCKDNS_SUBDOMAIN:?set DUCKDNS_SUBDOMAIN in pm.env}
+      DUCKDNS_TOKEN: ${DUCKDNS_TOKEN:?set DUCKDNS_TOKEN in pm.env}
     entrypoint: ["/bin/sh", "-c"]
     # Prints only OK or KO, never the URL or the token. $$ is compose escaping for a literal $.
     command:
