@@ -580,6 +580,23 @@ app.get('/api/trigger-sweep', async (req, res) => {
     }
 });
 
+// Send an alert message to the owner's own number (used by the pm app as push backup)
+app.post('/api/send-alert', async (req, res) => {
+    const text = req.body && req.body.text;
+    if (typeof text !== 'string' || text.trim().length === 0 || text.length > 4000) {
+        return res.status(400).json({ error: 'text is required (string, max 4000 chars)' });
+    }
+    if (!client || !isClientReady || !process.env.ALERT_WHATSAPP_TO) {
+        return res.status(503).json({ error: 'WhatsApp client not ready or ALERT_WHATSAPP_TO unset' });
+    }
+    try {
+        await client.sendMessage(process.env.ALERT_WHATSAPP_TO, text);
+        return res.status(200).json({ status: 'sent' });
+    } catch (err) {
+        return res.status(500).json({ error: err.message || String(err) });
+    }
+});
+
 // Hardened catchup endpoint with Store fallback and multimodal media replay
 app.post('/api/catchup', async (req, res) => {
     const { since_timestamp, target_chat_ids } = req.body;
