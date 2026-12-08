@@ -39,6 +39,49 @@ async def test_open_failure_raises_database_unavailable():
         await database.open()
 
 
+async def test_checkout_on_closed_pool_fails_fast(db):
+    import time
+
+    await db.close()
+    t = time.monotonic()
+    with pytest.raises(DatabaseUnavailable):
+        async with db.connection():
+            pass
+    assert time.monotonic() - t < 5
+
+
+async def test_checkout_on_unreachable_db_times_out_quickly():
+    import time
+
+    database = Database("postgresql://nobody:x@127.0.0.1:1/none?connect_timeout=1",
+                        checkout_timeout=1)
+    await database._pool.open(wait=False)
+    try:
+        t = time.monotonic()
+        with pytest.raises(DatabaseUnavailable):
+            async with database.connection():
+                pass
+        assert time.monotonic() - t < 5
+    finally:
+        await database._pool.close(timeout=1)
+
+
+async def test_connections_use_utc(db):
+    async with db.connection() as conn:
+        cur = await conn.execute("show timezone")
+        assert (await cur.fetchone())[0] in ("UTC", "GMT")  # GMT only on pgserver (no tzdata)
+
+
+def test_test_db_guard():
+    from pm.tests.dbguard import is_safe_test_url
+
+    assert is_safe_test_url("postgresql://postgres:postgres@localhost:5432/postgres")
+    assert is_safe_test_url("postgresql://u:p@127.0.0.1:5432/postgres")
+    assert is_safe_test_url("postgresql://u:p@db.example.com:5432/pm_test")
+    assert not is_safe_test_url("postgresql://u:p@aws-0.pooler.supabase.com:5432/postgres")
+    assert not is_safe_test_url("postgresql://u:p@db.localhost.evil.com:5432/postgres")
+
+
 async def test_ledger_roundtrip_and_void(db):
     repo = LedgerRepo(db)
     e = await repo.add(buy())

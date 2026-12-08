@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from psycopg import AsyncConnection
-from psycopg_pool import AsyncConnectionPool
+from psycopg_pool import AsyncConnectionPool, PoolClosed, PoolTimeout
 
 log = logging.getLogger(__name__)
 
@@ -20,15 +20,19 @@ class DatabaseUnavailable(RuntimeError):
 
 
 class Database:
-    def __init__(self, url: str, min_size: int = 1, max_size: int = 4):
+    def __init__(self, url: str, min_size: int = 1, max_size: int = 4,
+                 checkout_timeout: float = 8, timezone: str = "UTC"):
         self._url = url
         self._pool = AsyncConnectionPool(
             url,
             min_size=min_size,
             max_size=max_size,
             open=False,
-            # None keeps us compatible with transaction-mode poolers (no server-side prepares)
-            kwargs={"prepare_threshold": None},
+            timeout=checkout_timeout,  # fail fast instead of the 30s default
+            max_idle=120,  # retire idle connections before Supabase drops them
+            check=AsyncConnectionPool.check_connection,  # discard dead connections at checkout
+            # prepare_threshold=None: compatible with transaction-mode poolers
+            kwargs={"prepare_threshold": None, "options": f"-c timezone={timezone}"},
         )
 
     async def open(self) -> None:
@@ -50,15 +54,9 @@ class Database:
         try:
             async with self._pool.connection() as conn:
                 yield conn
-        except DatabaseUnavailable:
-            raise
-        except Exception as exc:
-            # pool-level failures (timeout getting a connection) mean the DB is unreachable
-            from psycopg_pool import PoolTimeout
-
-            if isinstance(exc, PoolTimeout):
-                raise DatabaseUnavailable(f"no database connection available: {exc}") from exc
-            raise
+        except (PoolTimeout, PoolClosed) as exc:
+            # pool-level failures (checkout timeout, closed pool) mean the DB is unreachable
+            raise DatabaseUnavailable(f"no database connection available: {exc}") from exc
 
     async def ping(self) -> bool:
         try:

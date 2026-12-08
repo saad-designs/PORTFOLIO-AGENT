@@ -24,6 +24,11 @@ if sys.platform == "win32":  # psycopg async cannot use the default ProactorEven
 def pm_db_url():
     url = os.environ.get("PM_TEST_DATABASE_URL")
     if url:
+        from pm.tests.dbguard import is_safe_test_url
+
+        if not is_safe_test_url(url):
+            pytest.skip("PM_TEST_DATABASE_URL is neither local nor a '*test*' database; "
+                        "refusing to drop schema pm")
         yield url
         return
     try:
@@ -51,7 +56,9 @@ async def db(pm_db_url):
 
     async with await psycopg.AsyncConnection.connect(pm_db_url, autocommit=True) as conn:
         await conn.execute("drop schema if exists pm cascade")
-    database = Database(pm_db_url)
+    # the pgserver Windows build ships no tz database, so only the built-in "GMT" is valid there
+    tz = "UTC" if os.environ.get("PM_TEST_DATABASE_URL") else "GMT"
+    database = Database(pm_db_url, timezone=tz)
     await database.open()
     await database.migrate()
     try:
