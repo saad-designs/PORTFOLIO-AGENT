@@ -1,10 +1,27 @@
 # Build with the pm/ directory as the context:
 #   docker build --build-arg PM_GIT_SHA=<sha> -t pm-api:<sha> -f pm/Dockerfile pm
-FROM python:3.12-slim
+# python:3.12-slim is Debian 13 "trixie" (checked 2026-12-09); pinned so the PostgreSQL apt
+# suite below always matches the base image's Debian release.
+FROM python:3.12-slim-trixie
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends tzdata postgresql-client ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+# Ruling R13: pg_dump comes from the official PostgreSQL apt repository (postgresql-client-17),
+# not Debian's own package, so it can dump the Supabase server version. The signing key is
+# checked against its published fingerprint before it is trusted.
+ARG PGDG_KEY_FPR=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates gnupg tzdata; \
+    python -c "import urllib.request; urllib.request.urlretrieve('https://www.postgresql.org/media/keys/ACCC4CF8.asc', '/tmp/pgdg.asc')"; \
+    gpg --batch --show-keys --with-colons /tmp/pgdg.asc | grep -q "^fpr:::::::::${PGDG_KEY_FPR}:"; \
+    gpg --batch --dearmor -o /usr/share/keyrings/postgresql.gpg /tmp/pgdg.asc; \
+    . /etc/os-release; \
+    echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+        > /etc/apt/sources.list.d/pgdg.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends postgresql-client-17; \
+    apt-get purge -y --auto-remove gnupg; \
+    rm -rf /var/lib/apt/lists/* /tmp/pgdg.asc; \
+    pg_dump --version
 
 ENV TZ=Asia/Karachi \
     PYTHONUNBUFFERED=1 \

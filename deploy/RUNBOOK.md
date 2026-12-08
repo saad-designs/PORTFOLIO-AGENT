@@ -107,7 +107,7 @@ chmod 600 ~/pm-deploy/pm.env
 
 ### 1.7 Tell the old WhatsApp app the same values
 
-The old app sends price and ledger data to the new one and sends your WhatsApp alerts, so it needs the same `INGEST_TOKEN` and your WhatsApp id. Open its settings file:
+The old app does not send any price or ledger data to the new one. The two apps share only two things: the database (the new app keeps its own tables in a separate `pm` section and only reads the old tables once, for the opening-balance draft) and the old app's WhatsApp bridge, which the new app uses to send your WhatsApp alerts. The bridge checks the `INGEST_TOKEN` on every alert and needs your WhatsApp id, so it needs the same two values. Open its settings file:
 
 ```
 nano ~/PORTFOLIO-AGENT/.env
@@ -186,46 +186,58 @@ You want to see a line ending in `deployed <long commit id>`. Lines you may see 
 - `docker build failed ...` - open `~/pm-deploy/build.log` to see why. The running app is untouched. After you push a fix it tries again by itself.
 - `deploy failed for ..., rolled back to ...` - the new version did not become healthy, so the old one was restored.
 
-The very first time, DuckDNS and the certificate need a minute or two. Check that everything is running:
+The very first time, DuckDNS and the certificate need a minute or two. Check that everything is running (this works at any time, even before the first deploy):
 
 ```
-PM_TAG=$(cat ~/pm-deploy/.deployed_sha) docker compose --env-file ~/pm-deploy/pm.env -p pm -f ~/pm-deploy/deploy/compose.pm.yml ps
+docker compose -p pm ps
 ```
-
-(The first part of the command just tells Docker which version is current; it only works after the first successful deploy.)
 
 ## Part 2 - First use
 
 1. On your phone, open `https://<your-name>.duckdns.org` and log in with the password from step 1.5.
 2. Add it to your Home Screen. iPhone: open it in Safari, tap Share, then "Add to Home Screen", then open the app from the new icon (phone notifications on iPhone only work from the Home Screen icon). Android: Chrome menu, "Install app" or "Add to Home screen".
 3. In the app go to the settings/notifications section and turn on notifications; allow them when the phone asks.
-4. Press "Send test alert". You should get a notification on the phone, and a WhatsApp message to yourself if the push did not arrive. If neither arrives, see "Checking status" below and read the pm-api log.
+4. Press "Send test alert". The test alert is critical, so you should get a notification on the phone AND a WhatsApp message to yourself (WhatsApp is always tried for critical alerts, at any hour). If either does not arrive, see "Checking status" below and read the pm-api log.
 5. Enter your opening balance and run a reconcile in the app (Ledger section) to match it with your broker statement.
+
+### Acceptance checklist (plan Task 16)
+
+Tick each line when it is done:
+
+- [ ] The updater's `deploy.log` shows `deployed <commit id>` for the newest `main` commit.
+- [ ] The app opens on your phone over HTTPS, you are logged in, and it is on your Home Screen.
+- [ ] Send test alert: the phone notification and the WhatsApp message both arrive.
+- [ ] Opening balance entered from the draft and corrected against KTrade; Reconcile says everything matches.
+- [ ] Systems → backup → Run now; it must succeed.
+- [ ] During a trading session every holding shows `live` and matches the PSX website; Systems shows `prices`, `eod_close` and `backup` runs with results.
+- [ ] One full trading day passes with no manual fix.
 
 ## Part 3 - Everyday operations
 
 ### Checking status
 
+These work at any time, also before the first deploy and without knowing the current version:
+
 ```
-PM_TAG=$(cat ~/pm-deploy/.deployed_sha) docker compose --env-file ~/pm-deploy/pm.env -p pm -f ~/pm-deploy/deploy/compose.pm.yml ps
+docker compose -p pm ps
 ```
 
 App log (last 100 lines):
 
 ```
-docker logs --tail 100 pm-pm-api-1
+docker compose -p pm logs --tail 100 pm-api
 ```
 
 HTTPS and certificate log:
 
 ```
-docker logs --tail 100 pm-caddy-1
+docker compose -p pm logs --tail 100 caddy
 ```
 
 DuckDNS updater log (each line should say OK):
 
 ```
-docker logs --tail 5 pm-duckdns-1
+docker compose -p pm logs --tail 5 duckdns
 ```
 
 Deploy history:
@@ -293,7 +305,9 @@ After you are happy with the new app, you can stop exposing the old app's port 8
 
 - Logins last 30 days. The only way to sign every device out at once is to change `PM_SESSION_SECRET` in `pm.env` and redeploy (or restart the app).
 - Quiet hours are 22:00 to 08:00 Pakistan time: normal alerts are held back during that time; only critical alerts come through.
-- Alerts cannot be sent while the database itself is down (the app has nowhere to record them). The app shows the problem when it can, and the health status turns to "degraded" or "down".
+- If the database is down, prices and your price alerts keep working from memory (the last holdings, watchlist and alert rules the app loaded), and alerts are still sent even though they cannot be recorded in the alerts list. The Portfolio screen shows "Database unreachable — showing last known holdings from HH:MM", and ledger changes are not possible until it is back. After 10 minutes without the database you get one critical "Database unreachable" alert, and a "Database reachable again" alert when it recovers.
+- Illiquid holdings (shares that trade rarely) may show `stale` during the session: PSX only updates a share's time when it trades, so a share nobody is trading looks old even though its price is the latest one. That is expected; check the time on its status chip.
+- App logs are kept by Docker and rotated automatically (at most 5 files of 10 MB per service), so they never fill the disk.
 - Changing `pm.env` takes effect when the app is next restarted or redeployed: `cd ~/pm-deploy && PM_TAG=$(cat .deployed_sha) docker compose --env-file pm.env -p pm -f deploy/compose.pm.yml up -d --force-recreate`.
 - If the database is briefly down while a new version is being checked, the check can fail and that commit is put on the "never again" list (`.failed_shas`), and the old version is restored. Once the database is back, clear the list so the updater tries the commit again:
 
@@ -301,6 +315,7 @@ After you are happy with the new app, you can stop exposing the old app's port 8
   : > ~/pm-deploy/.failed_shas
   ```
 
+- If a change to the Caddy settings (`deploy/caddy/Caddyfile`) is invalid, the updater logs `Caddyfile invalid, keeping current Caddy` and the running HTTPS server keeps its old settings; the app update itself still goes ahead. Fix the file in a new commit.
 - If a new version of `pm-updater.service` or `pm-updater.timer` arrives with an update, the server does not pick it up by itself. Copy them again and reload systemd:
 
   ```
@@ -310,3 +325,7 @@ After you are happy with the new app, you can stop exposing the old app's port 8
   ```
   sudo systemctl daemon-reload
   ```
+
+## Recommended: a free outside uptime monitor
+
+If the whole server is down, the app cannot tell you. A free external monitor can: create a free account at https://uptimerobot.com (or a similar free service), add an "HTTP(s)" monitor for `https://<your-name>.duckdns.org/api/health` checking every 5 minutes, and turn on email (or its phone app) alerts. That page answers without logging in and only says whether the app is up.

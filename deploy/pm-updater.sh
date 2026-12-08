@@ -72,12 +72,25 @@ prune_images() {
   docker image prune -f >/dev/null 2>&1 || true
 }
 
-# Recreate caddy when its config directory differs between two commits (bind mount is a directory,
-# so a checkout is visible, but Caddy only loads it at start).
+# Apply a changed Caddy config when deploy/caddy differs between two commits (the bind mount is a
+# directory, so the checkout is visible inside the container, but Caddy only reads it on start or
+# reload). The new file is validated first in a throwaway container: an invalid Caddyfile is never
+# loaded, the running Caddy keeps serving its current config, and the pm-api deploy still counts.
+# A graceful reload is preferred; a recreate is the fallback if the reload fails.
 caddy_refresh() {
-  if ! git diff --quiet "$1" "$2" -- deploy/caddy 2>/dev/null; then
-    dc up -d --force-recreate caddy >/dev/null 2>&1 || true
+  if git diff --quiet "$1" "$2" -- deploy/caddy 2>/dev/null; then
+    return 0
   fi
+  if ! dc run --rm --no-deps caddy caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile \
+      >> "$DIR/build.log" 2>&1; then
+    log "Caddyfile invalid, keeping current Caddy (see build.log)"
+    return 0
+  fi
+  if dc exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile \
+      >> "$DIR/build.log" 2>&1; then
+    return 0
+  fi
+  dc up -d --force-recreate caddy >> "$DIR/build.log" 2>&1 || true
 }
 
 rollback() {

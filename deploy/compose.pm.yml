@@ -2,6 +2,14 @@
 # Always pass: --env-file <pm.env>   (source for PM_DOMAIN / DUCKDNS_* interpolation)
 # Required in the shell: PM_TAG (the image tag to run, normally a git SHA).
 # Optional: PM_OLD_ENV (old app .env path), PM_ENV (pm.env path).
+
+# Every service: Docker's json-file logs, rotated at 10 MB, 5 files kept (50 MB max each).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   pm-api:
     image: pm-api:${PM_TAG:?set PM_TAG to the image tag to run}
@@ -14,6 +22,7 @@ services:
       pm: {}
       portfolio-agent_default: {}
     restart: unless-stopped
+    logging: *logging
     # No published ports: only Caddy is reachable from outside.
 
   caddy:
@@ -31,6 +40,7 @@ services:
       pm:
         ipv4_address: 172.30.0.10
     restart: unless-stopped
+    logging: *logging
 
   duckdns:
     image: curlimages/curl:8.11.1
@@ -49,6 +59,7 @@ services:
     networks:
       - pm
     restart: unless-stopped
+    logging: *logging
 
 volumes:
   pm-backups:
