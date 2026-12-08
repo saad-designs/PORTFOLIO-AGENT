@@ -39,3 +39,4 @@ whatsapp_bridge/.wwebjs_auth/
 whatsapp_bridge/.wwebjs_cache/
 node_modules/
 whatsapp_bridge/node_modules/
+.superpowers/
