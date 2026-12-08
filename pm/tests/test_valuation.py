@@ -128,3 +128,41 @@ def test_reconcile_cash_tolerance():
     assert ok["all_match"] is True and ok["cash_diff"] == D("0.80")
     bad_ = reconcile(state("1002"), D(1000), [kt("OGDC", "100", "100"), kt("HUBC", "50", "200")])
     assert bad_["all_match"] is False
+
+def test_suspect_with_populated_quote_still_excluded():
+    sus = vq("HUBC", "180", "suspect", reason="tv diverges")
+    assert sus.quote is not None
+    r = value_portfolio(state(), {"OGDC": vq("OGDC", "120"), "HUBC": sus})
+    x = h(r, "HUBC")
+    assert x["market_value"] is None and x["price"] is None
+    assert r["totals"]["excluded"] == ["HUBC"] and r["totals"]["net_worth"] is None
+    assert r["totals"]["market_value"] == D(12000)
+
+
+def test_reconcile_duplicate_ktrade_symbol_flagged():
+    r = reconcile(state(), D(1000), [kt("OGDC", "40", "100"), kt("OGDC", "100", "100"), kt("HUBC", "50", "200")])
+    row = next(x for x in r["symbols"] if x["symbol"] == "OGDC")
+    assert row["match"] is False and row["note"] == "listed 2 times in KTrade input"
+    assert r["all_match"] is False
+    assert next(x for x in r["symbols"] if x["symbol"] == "HUBC")["note"] is None
+
+
+def test_reconcile_duplicate_app_symbol_flagged():
+    s = state()
+    s.positions["ogdc "] = Position("ogdc ", D(10), D(100))
+    r = reconcile(s, D(1000), [kt("OGDC", "100", "100"), kt("HUBC", "50", "200")])
+    row = next(x for x in r["symbols"] if x["symbol"] == "OGDC")
+    assert row["match"] is False and row["note"] == "duplicate app position after normalizing"
+    assert r["all_match"] is False
+
+
+def test_reconcile_zero_share_ktrade_row_is_absent():
+    r = reconcile(state(), D(1000), [kt("OGDC", "100", "100"), kt("HUBC", "50", "200"), kt("LUCK", "0", "10")])
+    assert all(x["symbol"] != "LUCK" for x in r["symbols"]) and r["all_match"] is True
+
+
+def test_reconcile_accepts_float_inputs():
+    r = reconcile(state(), 1000.0, [kt("OGDC", 100.0, 100.0), kt("HUBC", 50, 200.5)])
+    assert next(x for x in r["symbols"] if x["symbol"] == "OGDC")["match"] is True
+    assert next(x for x in r["symbols"] if x["symbol"] == "HUBC")["match"] is False
+    assert r["cash_diff"] == D(0)
