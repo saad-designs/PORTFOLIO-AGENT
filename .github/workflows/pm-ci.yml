@@ -1,0 +1,40 @@
+name: pm-ci
+
+on:
+  push:
+    paths: ["pm/**", "deploy/**", "whatsapp_bridge/**", ".github/workflows/pm-ci.yml"]
+  pull_request:
+    paths: ["pm/**", "deploy/**", "whatsapp_bridge/**", ".github/workflows/pm-ci.yml"]
+
+jobs:
+  pm-tests:
+    name: pm-tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PM_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --require-hashes -r pm/requirements.txt
+      - run: python -m pytest -c pm/pytest.ini pm/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: node --check (existing files only)
+        run: |
+          for f in pm/web/app.js pm/web/sw.js whatsapp_bridge/whatsapp_bridge.js; do
+            if [ -f "$f" ]; then node --check "$f"; fi
+          done
