@@ -40,6 +40,27 @@ class LastKnown:
         self.entries_at = at
 
 
+def make_networth_snapshot(repos: Repos, latest_quotes: Callable[[], dict]
+                           ) -> Callable[[object], Awaitable[str]]:
+    """End-of-day net-worth point for the chart. Skipped (not guessed) when a price is missing."""
+    from pm.portfolio.valuation import value_portfolio
+
+    async def save(day) -> str:
+        if repos.history is None:
+            return "net-worth history not configured"
+        state = compute_ledger(await repos.ledger.list_entries())
+        totals = value_portfolio(state, latest_quotes())["totals"]
+        if totals["partial"] or totals["net_worth"] is None:
+            return "net-worth snapshot skipped (some prices missing)"
+        invested = sum((p.invested for p in state.positions.values() if p.shares > 0),
+                       start=type(totals["cash"])(0))
+        await repos.history.upsert(day, totals["net_worth"], totals["market_value"],
+                                   totals["cash"], invested)
+        return f"net worth {totals['net_worth']:.2f} recorded"
+
+    return save
+
+
 def make_held_symbols(repos: Repos, cache: LastKnown | None = None,
                       clock: Callable[[], datetime] | None = None
                       ) -> Callable[[], Awaitable[set[str]]]:

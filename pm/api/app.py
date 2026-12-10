@@ -31,7 +31,7 @@ from pm.api import (routes_alerts, routes_auth, routes_chat, routes_health, rout
 from pm.api.common import AppDeps, Repos
 from pm.alerts.db_watch import DbOutageMonitor
 from pm.api.wiring import (LastKnown, make_alert_check, make_held_symbols,
-                           make_symbols_provider, prices_job_spec)
+                           make_networth_snapshot, make_symbols_provider, prices_job_spec)
 from pm.auth import LoginLimiter
 from pm.brain.chat import BrainChat
 from pm.clock import PKT, now_pkt
@@ -44,7 +44,7 @@ from pm.prices.psx import fetch_company_quotes
 from pm.prices.tradingview import fetch_scan
 from pm.store.db import Database, DatabaseUnavailable
 from pm.store.repos import (AlertRepo, AlertRuleRepo, ChatRepo, JobRunRepo, LedgerRepo,
-                            PushSubRepo, QuoteRepo, SettingsRepo)
+                            NetWorthRepo, PushSubRepo, QuoteRepo, SettingsRepo)
 
 log = logging.getLogger("pm.api")
 
@@ -153,7 +153,7 @@ def build_deps(settings: Settings, handle: DbHandle, http: httpx.AsyncClient) ->
         ledger=LedgerRepo(handle), quotes=QuoteRepo(handle), runs=JobRunRepo(handle),
         settings=SettingsRepo(handle), chats=ChatRepo(handle),
         alert_rules=AlertRuleRepo(handle), alerts=AlertRepo(handle),
-        push_subs=PushSubRepo(handle),
+        push_subs=PushSubRepo(handle), history=NetWorthRepo(handle),
     )
     alert_service = AlertService(repos.alerts, repos.push_subs, settings, http)
     router = LLMRouter(settings, http)
@@ -177,7 +177,8 @@ def build_deps(settings: Settings, handle: DbHandle, http: httpx.AsyncClient) ->
         runner,
         EodCloseDeps(held_symbols=make_held_symbols(repos, last_known, now_pkt),
                      latest_quotes=lambda: engine.latest,
-                     save_close=repos.quotes.save_close),
+                     save_close=repos.quotes.save_close,
+                     save_snapshot=make_networth_snapshot(repos, lambda: engine.latest)),
         BackupDeps(database_url=settings.database_url, backup_dir=Path(settings.backup_dir)),
     )
     return AppDeps(

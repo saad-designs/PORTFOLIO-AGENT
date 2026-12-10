@@ -1,12 +1,17 @@
-// Portfolio screen: header totals, holdings with honest status chips, polling.
+// Portfolio data shared by Home and Holdings (one poll for both), the honest-status renderers
+// (every number carries the status of the prices behind it), and the Holdings screen + sheet.
 import { api } from "../api.js";
 import { after, stop } from "../timers.js";
-import { esc, money, pct, qty, tone, na, relTime, pkt, hhmm } from "../fmt.js";
+import { esc, money, pct, qty, tone, na, relTime, pkt, hhmm, number } from "../fmt.js";
+import { cmp, pctOf, sub } from "../dec.js";
+import { icon } from "../icons.js";
+import { sheet, seg, enablePull, haptic } from "../ui.js";
+import { openTrade } from "./trade.js";
 
-const SESSION = {
-  open: ["Open", "ok"], pre_open: ["Pre-open", "warn"], break: ["Break", "warn"],
-  closed: ["Closed", "mute"], holiday: ["Holiday", "mute"], weekend: ["Closed", "mute"],
-  unverified: ["Unverified", "bad"],
+export const SESSION = {
+  open: ["Market open", "ok"], pre_open: ["Pre-open", "warn"], break: ["Break", "warn"],
+  closed: ["Market closed", "mute"], holiday: ["Holiday", "mute"], weekend: ["Weekend", "mute"],
+  unverified: ["Calendar unverified", "bad"],
 };
 const DEFAULT_REASON = {
   live: "Live price from PSX.",
@@ -17,61 +22,66 @@ const DEFAULT_REASON = {
   unavailable: "No trustworthy price is available, so this is excluded from every total.",
 };
 
-let last = null;         // last good /api/portfolio response (kept across tab switches)
+// ---------------------------------------------------------------- shared data + polling
+let last = null;          // last good /api/portfolio response (kept across tab switches)
 let lastFetchedAt = null; // ISO of when we last got it
 let health = null;
-const openReasons = new Set();
+let netErr = false;
+let loading = null;
+const subs = new Set();
+const shownPrice = new Map(); // symbol -> price string last drawn (for the tick flash)
 
-function chip(h) {
-  const s = h.status;
-  let label = esc(s);
-  if (["live", "delayed", "stale"].includes(s) && h.as_of) label += ` · ${relTime(h.as_of, "age")}`;
-  else if (s === "closed" && h.as_of) label += ` · ${esc(hhmm(h.as_of))}`;
-  return `<button class="chip ${esc(s)}" data-sym="${esc(h.symbol)}" aria-expanded="${openReasons.has(h.symbol)}" aria-label="${esc(h.symbol)} price status ${esc(s)}, tap for reason">${label}</button>`;
+export function reset() {
+  last = null; lastFetchedAt = null; health = null; netErr = false; shownPrice.clear();
 }
-function reasonPanel(h) {
-  const parts = [h.reason || DEFAULT_REASON[h.status] || ""];
-  if (h.as_of) parts.push(`Price as of ${pkt(h.as_of)}.`);
-  return `<div class="reason" ${openReasons.has(h.symbol) ? "" : "hidden"}>${esc(parts.join(" "))}</div>`;
-}
+export function snapshot() { return { p: last, health, netErr, fetchedAt: lastFetchedAt }; }
 
-function cell(label, inner) {
-  return `<div class="cell"><span class="lbl">${label}</span><span class="val">${inner}</span></div>`;
+export function subscribe(fn) {
+  subs.add(fn);
+  if (last || netErr) fn(snapshot());
+  refresh();
+  return () => { subs.delete(fn); if (!subs.size) stop("portfolio-poll"); };
 }
 
-function valueOrNa(v, fmt, why, withTone = false) {
+export async function refresh() {
+  if (loading) return loading;
+  stop("portfolio-poll");
+  loading = (async () => {
+    try {
+      const [p, h] = await Promise.all([
+        api("/api/portfolio"),
+        api("/api/health").catch((e) => { if (e.status === 401) throw e; return null; }),
+      ]);
+      last = p; health = h; netErr = false;
+      lastFetchedAt = new Date().toISOString();
+    } catch (e) {
+      if (e.status === 401) return; // the login screen owns the page now
+      netErr = true;
+    }
+    for (const fn of subs) fn(snapshot());
+    if (subs.size) {
+      const fast = !document.hidden && last && last.session_state === "open";
+      after("portfolio-poll", refresh, fast ? 20000 : 300000);
+    }
+  })();
+  try { await loading; } finally { loading = null; }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && subs.size) refresh(); });
+
+// ---------------------------------------------------------------- honest renderers
+export function valueOrNa(v, fmt, why, withTone = false) {
   if (v === null || v === undefined) return na(why);
   const t = fmt(v);
   if (t === null || t === undefined) return na("unreadable value"); // never a blank cell
   return withTone ? `<span class="${tone(v)}">${esc(t)}</span>` : esc(t);
 }
 
-export function reset() {
-  last = null; lastFetchedAt = null; health = null; openReasons.clear();
-}
-
-function holdingRow(h) {
-  const excluded = h.status === "suspect" || h.status === "unavailable";
-  const why = excluded ? h.status : "n/a";
-  const plMoney = valueOrNa(h.unrealized, (v) => money(v, { sign: true }), why, true);
-  const plPct = h.unrealized === null ? "" : ` <small>${valueOrNa(h.unrealized_pct, pct, "no cost basis")}</small>`;
-  const pl = plMoney + plPct;
-  return `<li class="holding" data-sym="${esc(h.symbol)}">
-    <div class="h-top">
-      <b class="sym">${esc(h.symbol)}</b>
-      <span class="price">${valueOrNa(h.price, (v) => money(v), why)}</span>
-      ${chip(h)}
-    </div>
-    <div class="h-grid">
-      ${cell("Shares", valueOrNa(h.shares, qty, "unreadable value"))}
-      ${cell("Value", valueOrNa(h.market_value, (v) => money(v), why))}
-      ${cell("Weight", valueOrNa(h.weight_pct, (v) => { const s = pct(v); return s === null ? null : s.replace(/^\+/, ""); }, why))}
-      ${cell("P&amp;L", pl)}
-      ${cell("Today", valueOrNa(h.day_change, (v) => money(v, { sign: true }), excluded ? why : "no prior close", true))}
-      ${cell("Avg cost", valueOrNa(h.avg_cost, (v) => money(v), "unreadable value"))}
-    </div>
-    ${reasonPanel(h)}
-  </li>`;
+export function chip(h) {
+  const s = h.status;
+  let label = esc(s);
+  if (["live", "delayed", "stale"].includes(s) && h.as_of) label += ` · ${relTime(h.as_of, "age")}`;
+  else if (s === "closed" && h.as_of) label += ` · ${esc(hhmm(h.as_of))}`;
+  return `<span class="chip ${esc(s)}">${s === "live" ? '<i class="dot ok live"></i>' : ""}${label}</span>`;
 }
 
 const STATUS_ORDER = ["live", "delayed", "stale", "closed", "suspect", "unavailable"];
@@ -84,71 +94,46 @@ export function statusSummary(counts) {
   return parts.length ? parts.join(" · ") : "no prices";
 }
 
-function statusLine(t) {
-  const c = t.price_status_counts || {};
-  const worst = (c.suspect || c.unavailable) ? "bad" : (c.stale || c.delayed) ? "warn" : "mute";
-  return `<span class="tstatus ${worst}" title="Price status of the holdings behind these totals">${esc(statusSummary(c))}</span>`;
+export function statusTone(t) {
+  const c = (t && t.price_status_counts) || {};
+  return (c.suspect || c.unavailable) ? "bad" : (c.stale || c.delayed) ? "warn" : (c.live ? "ok" : "mute");
 }
 
-function dayMissing(p) {
+export function statusLine(t) {
+  const c = t.price_status_counts || {};
+  return `<span class="tstatus ${statusTone(t)}" title="Price status of the holdings behind these totals">${esc(statusSummary(c))}</span>`;
+}
+
+export function dayMissing(p) {
   const t = p.totals || {};
   if (Array.isArray(t.day_pnl_missing)) return t.day_pnl_missing;
   return (p.holdings || []).filter((h) => h.day_change === null || h.day_change === undefined).map((h) => h.symbol);
 }
 
-function header(p) {
+// "(partial — excludes SYS)" after Today when some holdings have no day change
+export function todayPartial(p) {
   const t = p.totals;
-  const [sLabel, sTone] = SESSION[p.session_state] || [p.session_state, "mute"];
-  const hdot = health ? { ok: "ok", degraded: "warn", down: "bad" }[health.status] || "mute" : "mute";
-  const hlabel = health ? `System ${health.status}` : "System status unknown";
-  let main;
-  if (!t) {
-    main = `<div class="nw"><span class="lbl">Net worth</span><span class="big">${na("data unavailable")}</span></div>`;
-  } else if (t.partial) {
-    main = `<div class="nw">
-        <span class="lbl">Partial — excludes ${esc(t.excluded.join(", "))}</span>
-        <span class="big">${valueOrNa(t.market_value, (v) => money(v), "unreadable value")}</span>
-        <span class="sub">Net worth: ${na("needs all prices")}</span>
-      </div>`;
-  } else {
-    main = `<div class="nw"><span class="lbl">Net worth</span><span class="big">${valueOrNa(t.net_worth, (v) => money(v), "unreadable value")}</span></div>`;
-  }
-  const part = t && t.partial ? " <small>(priced holdings only)</small>" : "";
   const missing = t ? dayMissing(p) : [];
-  const todayPart = t && t.day_pnl !== null && t.day_pnl !== undefined && missing.length
-    ? ` <small title="No day change for ${esc(missing.join(", "))}">(partial — excludes ${esc(missing.join(", "))})</small>`
-    : part;
-  const stats = t ? `
-    <div class="stats">
-      ${cell("Cash", valueOrNa(t.cash, (v) => money(v), "unreadable value"))}
-      ${cell("Today", valueOrNa(t.day_pnl, (v) => money(v, { sign: true }), "no prior close", true) + todayPart)}
-      ${cell("Unrealized", valueOrNa(t.unrealized, (v) => money(v, { sign: true }), "unreadable value", true) + part)}
-    </div>
-    <div class="tstatus-row">Prices: ${statusLine(t)}</div>` : "";
-  return `<section class="card head">
-    <div class="head-top">
-      <span class="badge ${sTone}" id="sess">${esc(sLabel)}</span>
-      <button class="hdot ${hdot}" id="hdot" aria-label="${esc(hlabel)}, tap for details"><i></i><span>${esc(health ? health.status : "?")}</span></button>
-    </div>
-    ${main}${stats}
-    <div class="hdetail" id="hdetail" hidden></div>
-  </section>`;
+  if (!t || t.day_pnl === null || t.day_pnl === undefined || !missing.length) return "";
+  return ` <small class="muted" title="No day change for ${esc(missing.join(", "))}">(partial — excludes ${esc(missing.join(", "))})</small>`;
 }
 
-function healthDetail() {
-  if (!health) return "Health status has not loaded yet.";
-  const bits = [`Overall: ${health.status}`];
-  if (health.db) bits.push(`Database: ${health.db.status}${health.db.error ? " (" + health.db.error + ")" : ""}`);
-  if (health.prices) bits.push(`Prices: ${health.prices.state}`);
-  const failed = Object.entries(health.jobs || {}).filter(([, r]) => r && r.status === "failed").map(([n]) => n);
+export function healthTone(h) { return h ? { ok: "ok", degraded: "warn", down: "bad" }[h.status] || "mute" : "mute"; }
+
+export function healthDetail(h) {
+  if (!h) return "Health status has not loaded yet.";
+  const bits = [`Overall: ${h.status}`];
+  if (h.db) bits.push(`Database: ${h.db.status}${h.db.error ? " (" + h.db.error + ")" : ""}`);
+  if (h.prices) bits.push(`Prices: ${h.prices.state}`);
+  const failed = Object.entries(h.jobs || {}).filter(([, r]) => r && r.status === "failed").map(([n]) => n);
   if (failed.length) bits.push(`Failed jobs: ${failed.join(", ")}`);
   return bits.join(" · ");
 }
 
-function banners(p, netErr) {
+export function banners(p, netErrNow, fetchedAt) {
   let out = "";
-  if (netErr) {
-    out += `<div class="banner bad" role="alert">Can't reach the server${lastFetchedAt ? ` — showing data from ${relTime(lastFetchedAt)}` : ""}. Retrying.</div>`;
+  if (netErrNow) {
+    out += `<div class="banner bad" role="alert">Can't reach the server${fetchedAt ? ` — showing data from ${relTime(fetchedAt)}` : ""}. Retrying.</div>`;
   }
   if (p && p.data_status === "cached") {
     const when = p.data_as_of ? hhmm(p.data_as_of) : "an earlier load";
@@ -163,71 +148,179 @@ function banners(p, netErr) {
   return out;
 }
 
-function render(el, netErr) {
-  if (!last) { el.innerHTML = `<p class="muted pad">${netErr ? "Can't reach the server." : "Loading…"}</p>`; return; }
-  const p = last;
-  const rows = p.holdings.map(holdingRow).join("");
-  el.innerHTML = `${banners(p, netErr)}${header(p)}
-    <section class="card">
-      <h2>Holdings</h2>
-      ${p.holdings.length ? `<ul class="holdings">${rows}</ul>`
-        : `<p class="muted">${p.data_status === "ok" || p.data_status === "cached" ? "No holdings yet. Add your opening balance under More." : "Holdings unavailable (see the banner above)."}</p>`}
-      <p class="muted small">Updated ${lastFetchedAt ? relTime(lastFetchedAt) : "never"}. Tap a status chip to see why a price has that status.</p>
-    </section>`;
+const plainPct = (v) => { const s = pct(v); return s === null ? null : s.replace(/^\+/, ""); };
+
+// ---------------------------------------------------------------- holdings screen
+const SORTS = [["value", "Value"], ["pl", "P&L %"], ["today", "Today"], ["az", "A–Z"]];
+let sortBy = "value";
+let enteredOnce = false;
+
+function sorted(holdings) {
+  const rows = [...holdings];
+  const desc = (k) => (a, b) => {
+    const an = a[k] === null || a[k] === undefined, bn = b[k] === null || b[k] === undefined;
+    if (an || bn) return an - bn;
+    return cmp(b[k], a[k]);
+  };
+  if (sortBy === "az") rows.sort((a, b) => a.symbol.localeCompare(b.symbol));
+  else if (sortBy === "pl") rows.sort(desc("unrealized_pct"));
+  else if (sortBy === "today") rows.sort(desc("day_change_pct"));
+  return rows; // "value": the server already sorts by market value
+}
+
+function flashClass(h) {
+  const prev = shownPrice.get(h.symbol);
+  if (h.price !== null && h.price !== undefined) shownPrice.set(h.symbol, h.price);
+  if (prev === undefined || h.price === null || h.price === undefined) return "";
+  const c = cmp(h.price, prev);
+  return c > 0 ? " flash-up" : c < 0 ? " flash-down" : "";
+}
+
+function holdingCard(h, i) {
+  const excluded = h.status === "suspect" || h.status === "unavailable";
+  const why = excluded ? h.status : "n/a";
+  const pl = h.unrealized === null ? "" :
+    `<span class="c ${tone(h.unrealized)}"><span class="amt">${esc(money(h.unrealized, { sign: true }) || "")}</span>${h.unrealized_pct !== null ? ` · ${esc(pct(h.unrealized_pct))}` : ""}</span>`;
+  const todayPct = h.day_change_pct !== null && h.day_change_pct !== undefined ? pct(h.day_change_pct) : null;
+  return `<li class="rise" style="--i:${i}"><button class="hcard" data-sym="${esc(h.symbol)}" aria-label="${esc(h.symbol)} details">
+    <div class="hc-top">
+      <div class="hc-id"><b>${esc(h.symbol)}</b><span class="name">${esc(h.name || "")}</span></div>
+      <div class="hc-val"><span class="v amt">${valueOrNa(h.market_value, (v) => money(v), why)}</span>${pl}</div>
+    </div>
+    <div class="hc-meta">${h.sector ? `<span class="sector">${esc(h.sector)}</span>` : ""}${chip(h)}</div>
+    <div class="hc-stats">
+      <span>Curr<b class="${flashClass(h).trim()}">${valueOrNa(h.price, (v) => number(v, 2), why)}</b></span>
+      <span>Avg<b>${valueOrNa(h.avg_cost, (v) => number(v, 2), "unreadable value")}</b></span>
+      <span>Qty<b>${valueOrNa(h.shares, qty, "unreadable value")}</b></span>
+      <span>Today<b class="${tone(h.day_change_pct)}">${todayPct ? esc(todayPct) : na(excluded ? why : "no prior close")}</b></span>
+    </div>
+  </button></li>`;
+}
+
+function holdingsSummary(p) {
+  const t = p.totals;
+  if (!t) return "";
+  const invested = sub(t.market_value, t.unrealized);
+  const allPct = invested ? pctOf(t.unrealized, invested) : null;
+  return `<div class="hsum">
+    <span>Value <b class="amt">${valueOrNa(t.market_value, (v) => money(v), "unreadable value")}</b></span>
+    <span>P&amp;L <b class="amt ${tone(t.unrealized)}">${esc(money(t.unrealized, { sign: true }) || "—")}</b>${allPct ? ` <span class="${tone(allPct)}">${esc(pct(allPct))}</span>` : ""}</span>
+    <span>Today <b class="amt">${valueOrNa(t.day_pnl, (v) => money(v, { sign: true }), "no prior close", true)}</b>${todayPartial(p)}</span>
+  </div>`;
 }
 
 export function mount(el) {
   let alive = true;
-  let netErr = false;
+  let snap = snapshot();
 
-  async function load() {
-    stop("portfolio-poll");
-    try {
-      const [p, h] = await Promise.all([
-        api("/api/portfolio"),
-        api("/api/health").catch((e) => { if (e.status === 401) throw e; return null; }),
-      ]);
-      if (!alive) return;
-      last = p; health = h; netErr = false;
-      lastFetchedAt = new Date().toISOString();
-    } catch (e) {
-      if (!alive || e.status === 401) return; // 401: the login screen owns the page now
-      netErr = true;
+  function render() {
+    const { p, netErr: err, fetchedAt } = snap;
+    if (!p) {
+      el.innerHTML = err ? `<div class="banner bad" role="alert">Can't reach the server. Retrying.</div>`
+        : `<div class="page-head"><h1>Holdings</h1></div>${[0, 1, 2, 3].map(() => '<div class="sk" style="height:118px;margin-bottom:10px"></div>').join("")}`;
+      return;
     }
-    if (!alive) return;
-    render(el, netErr);
-    const fast = !document.hidden && last && last.session_state === "open";
-    after("portfolio-poll", load, fast ? 20000 : 300000);
+    const n = p.holdings.length;
+    el.innerHTML = `
+      <div class="page-head"><div><h1>Holdings</h1><p class="sub">${n} ${n === 1 ? "stock" : "stocks"} · Prices: ${p.totals ? statusLine(p.totals) : "none"}</p></div>
+        <button class="btn small primary" id="add">${icon("plus", "ic-sm")}Trade</button></div>
+      ${banners(p, err, fetchedAt)}
+      ${holdingsSummary(p)}
+      ${n ? `<div class="toolbar">${seg("sort", SORTS, sortBy, "Sort holdings")}</div>
+        <ul class="hlist">${sorted(p.holdings).map(holdingCard).join("")}</ul>`
+        : `<div class="empty"><div class="big-ic">${icon("holdings")}</div>${p.data_status === "ok" || p.data_status === "cached" ? "No holdings yet. Add your opening balance under More." : "Holdings unavailable (see the banner above)."}</div>`}
+      <p class="muted small" style="margin-top:14px">Updated ${fetchedAt ? relTime(fetchedAt) : "never"}. Tap a stock for details and why its price has its status.</p>`;
+    // the cards rise in on the first open only; later refreshes must not move the list
+    if (enteredOnce) el.querySelectorAll(".rise").forEach((r) => r.classList.remove("rise"));
+    else if (n) enteredOnce = true;
   }
 
   function onClick(ev) {
-    const chipEl = ev.target.closest(".chip");
-    if (chipEl) {
-      const sym = chipEl.dataset.sym;
-      const panel = chipEl.closest(".holding").querySelector(".reason");
-      if (openReasons.has(sym)) openReasons.delete(sym); else openReasons.add(sym);
-      panel.hidden = !openReasons.has(sym);
-      chipEl.setAttribute("aria-expanded", String(openReasons.has(sym)));
-      return;
-    }
-    if (ev.target.closest("#hdot")) {
-      const d = el.querySelector("#hdetail");
-      d.textContent = healthDetail();
-      d.hidden = !d.hidden;
-    }
+    const s = ev.target.closest("[data-seg=sort]");
+    if (s) { sortBy = s.dataset.v; haptic(); render(); return; }
+    const card = ev.target.closest(".hcard");
+    if (card) { openHolding(card.dataset.sym); return; }
+    if (ev.target.closest("#add")) openTrade({});
   }
-  function onVisible() { if (!document.hidden && alive) load(); }
 
   el.addEventListener("click", onClick);
-  document.addEventListener("visibilitychange", onVisible);
-  if (last) render(el, false);
-  else el.innerHTML = `<p class="muted pad">Loading…</p>`;
-  load();
+  const unsub = subscribe((s) => { if (alive) { snap = s; render(); } });
+  render();
+  const unpull = enablePull(refresh);
+  return () => { alive = false; unsub(); unpull(); el.removeEventListener("click", onClick); };
+}
 
-  return () => {
-    alive = false;
-    stop("portfolio-poll");
-    el.removeEventListener("click", onClick);
-    document.removeEventListener("visibilitychange", onVisible);
-  };
+// ---------------------------------------------------------------- holding detail sheet
+const KIND = { above: "rises above", below: "falls below", move_pct: "moves by (%)" };
+
+export function openHolding(symbol) {
+  const h = last && last.holdings.find((x) => x.symbol === symbol);
+  if (!h) return;
+  const excluded = h.status === "suspect" || h.status === "unavailable";
+  const why = excluded ? h.status : "n/a";
+  const reason = [h.reason || DEFAULT_REASON[h.status] || ""];
+  if (h.as_of) reason.push(`Price as of ${pkt(h.as_of)}.`);
+  const noteTone = { live: "ok", delayed: "warn", stale: "warn", suspect: "bad", unavailable: "bad" }[h.status] || "";
+  const body = `
+    ${h.name ? `<p class="muted" style="margin-top:-6px">${esc(h.name)}${h.sector ? ` · ${esc(h.sector)}` : ""}</p>` : ""}
+    <div class="between" style="margin-top:14px">
+      <div><div class="hero-num" style="font-size:2rem;margin:0">${valueOrNa(h.price, (v) => number(v, 2), why)}</div>
+      <div class="${tone(h.day_change_pct)}" style="font-weight:650">${h.day_change_pct ? `${esc(pct(h.day_change_pct))} today` : ""}</div></div>
+      ${chip(h)}
+    </div>
+    <div class="note ${noteTone}">${esc(reason.join(" "))}</div>
+    <div class="kv">
+      <div>Shares<b>${valueOrNa(h.shares, qty, "unreadable value")}</b></div>
+      <div>Avg cost<b>${valueOrNa(h.avg_cost, (v) => money(v), "unreadable value")}</b></div>
+      <div>Invested<b class="amt">${valueOrNa(h.invested, (v) => money(v), "unreadable value")}</b></div>
+      <div>Value<b class="amt">${valueOrNa(h.market_value, (v) => money(v), why)}</b></div>
+      <div>P&amp;L<b class="amt">${valueOrNa(h.unrealized, (v) => money(v, { sign: true }), why, true)}${h.unrealized_pct ? ` <small class="${tone(h.unrealized_pct)}">${esc(pct(h.unrealized_pct))}</small>` : ""}</b></div>
+      <div>Today<b class="amt">${valueOrNa(h.day_change, (v) => money(v, { sign: true }), excluded ? why : "no prior close", true)}</b></div>
+      <div>Weight<b>${valueOrNa(h.weight_pct, plainPct, why)}</b></div>
+    </div>
+    <div class="actions">
+      <button class="btn primary" data-act="trade">${icon("plus", "ic-sm")}Trade</button>
+      <button class="btn" data-act="ask">${icon("agent", "ic-sm")}Ask agent</button>
+    </div>
+    <h3>Trades</h3><div id="h-trades" class="muted small">Loading…</div>
+    <h3>Alerts</h3><div id="h-alerts" class="muted small">Loading…</div>`;
+
+  sheet({
+    title: esc(symbol),
+    body,
+    onMount(b, close) {
+      let alive = true;
+      b.addEventListener("click", (ev) => {
+        const a = ev.target.closest("[data-act]");
+        if (!a) return;
+        if (a.dataset.act === "trade") { close(); openTrade({ symbol }); }
+        if (a.dataset.act === "ask") {
+          sessionStorage.setItem("pm.ask", `How is ${symbol} doing in my portfolio, and should I hold, add or trim it?`);
+          close(); location.hash = "#agent";
+        }
+        if (a.dataset.act === "alerts") { close(); location.hash = "#more/alerts"; }
+      });
+      api("/api/ledger").then((d) => {
+        if (!alive) return;
+        const rows = d.entries.filter((e) => e.symbol === symbol && !e.voided)
+          .sort((x, y) => (x.trade_date < y.trade_date ? 1 : x.trade_date > y.trade_date ? -1 : y.id - x.id));
+        const box = b.querySelector("#h-trades");
+        box.classList.remove("muted", "small");
+        box.innerHTML = rows.length ? `<ul class="rows">${rows.map((e) => `<li><div class="grow">
+            <div class="title">${esc(e.entry_type.replace("_", " ").toLowerCase().replace(/^./, (c) => c.toUpperCase()))}${e.quantity ? ` · ${esc(qty(e.quantity))} sh` : ""}</div>
+            <div class="meta">${esc(e.trade_date)}${e.price ? ` · @ ${esc(money(e.price))}` : ""}</div></div>
+            <b class="amt">${e.amount ? esc(money(e.amount)) : ""}</b></li>`).join("")}</ul>` : `<p class="muted small">No trades recorded.</p>`;
+      }).catch((e) => { if (alive && e.status !== 401) b.querySelector("#h-trades").textContent = `Could not load trades: ${e.message}`; });
+      api("/api/alert-rules").then((d) => {
+        if (!alive) return;
+        const rules = d.rules.filter((r) => r.symbol === symbol);
+        const box = b.querySelector("#h-alerts");
+        box.classList.remove("muted", "small");
+        box.innerHTML = (rules.length ? `<ul class="rows">${rules.map((r) => `<li><span class="st ${r.active ? "ok" : ""}">${icon("bell", "ic-sm")}</span>
+            <div class="grow title">Price ${esc(KIND[r.kind] || r.kind)} ${esc(number(r.threshold, 2))}</div></li>`).join("")}</ul>` : `<p class="muted small">No alerts for ${esc(symbol)}.</p>`)
+          + `<button class="btn small" data-act="alerts" style="margin-top:10px">Manage alerts</button>`;
+      }).catch((e) => { if (alive && e.status !== 401) b.querySelector("#h-alerts").textContent = `Could not load alerts: ${e.message}`; });
+      return () => { alive = false; };
+    },
+  });
 }

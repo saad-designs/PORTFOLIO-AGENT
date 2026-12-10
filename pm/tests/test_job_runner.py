@@ -202,6 +202,35 @@ async def test_eod_close_skips_holiday():
     assert res.status == "skipped" and res.summary == "not a trading day" and saved == []
 
 
+async def test_eod_close_records_networth_snapshot_only_when_complete():
+    from pm.jobs.builtin import eod_close_job
+    day = date(2026, 12, 8)
+    today = datetime(2026, 12, 8, 16, 30, tzinfo=PKT)
+    snaps = []
+
+    async def snap(d):
+        snaps.append(d)
+        return "net worth 100.00 recorded"
+
+    deps = _eod(day, {"OGDC"}, {"OGDC": _vq("OGDC", as_of=today)}, [])
+    deps.save_snapshot = snap
+    res = await eod_close_job(deps)(RunContext(1, "m"))
+    assert snaps == [day] and "net worth 100.00 recorded" in res.summary
+
+    deps = _eod(day, {"OGDC", "SYS"}, {"OGDC": _vq("OGDC", as_of=today)}, [])
+    deps.save_snapshot = snap
+    await eod_close_job(deps)(RunContext(1, "m"))
+    assert snaps == [day]  # SYS missing: no half-priced chart point
+
+    async def boom(d):
+        raise RuntimeError("db down")
+
+    deps = _eod(day, {"OGDC"}, {"OGDC": _vq("OGDC", as_of=today)}, [])
+    deps.save_snapshot = boom
+    res = await eod_close_job(deps)(RunContext(1, "m"))
+    assert res.status == "success" and "net-worth snapshot failed" in res.summary
+
+
 async def test_eod_close_all_partial_none():
     from pm.jobs.builtin import eod_close_job
     day = date(2026, 12, 8)

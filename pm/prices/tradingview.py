@@ -8,7 +8,8 @@ import httpx
 from pm.prices.models import QuoteParseError, TvQuote
 
 SCAN_URL = "https://scanner.tradingview.com/pakistan/scan"
-COLUMNS = ["close", "change", "change_abs", "volume", "update_mode", "time", "open", "high", "low"]
+COLUMNS = ["close", "change", "change_abs", "volume", "update_mode", "time", "open", "high", "low",
+           "description", "sector"]
 DEFAULT_DELAY_S = 900
 _DELAYED = re.compile(r"^delayed_streaming_(\d+)$")
 
@@ -47,6 +48,10 @@ def parse_scan(payload: dict) -> dict[str, TvQuote]:
                 v = _dec(d[i]) if len(d) > i else None
                 return v if v is None or i == 2 or v > 0 else None  # change_abs may be <= 0
 
+            def text(i: int) -> str | None:
+                v = d[i] if len(d) > i else None
+                return v.strip()[:120] or None if isinstance(v, str) else None
+
             out[symbol] = TvQuote(
                 symbol=symbol,
                 price=price,
@@ -58,6 +63,8 @@ def parse_scan(payload: dict) -> dict[str, TvQuote]:
                 open=opt(6),
                 high=opt(7),
                 low=opt(8),
+                name=text(9),
+                sector=text(10),
             )
         except (KeyError, IndexError, TypeError, ValueError, OverflowError, OSError):
             continue  # a malformed row is dropped; the symbol simply has no TV cross-check

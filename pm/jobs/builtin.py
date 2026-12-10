@@ -25,6 +25,8 @@ class EodCloseDeps:
     latest_quotes: Callable[[], dict[str, VerifiedQuote]]
     save_close: Callable[[str, date, Decimal], Awaitable[None]]
     clock: Callable[[], datetime] = now_pkt
+    # Saves the day's net-worth snapshot; returns a short note for the run summary.
+    save_snapshot: Callable[[date], Awaitable[str]] | None = None
 
 
 def _any_dated(quotes: dict[str, VerifiedQuote], symbols: list[str], day: date) -> bool:
@@ -60,6 +62,13 @@ def eod_close_job(deps: EodCloseDeps):
         if missing:
             summary += "; missing: " + ", ".join(missing)
             ctx.log(summary)
+        if deps.save_snapshot is not None and held and not missing:
+            try:
+                note = await deps.save_snapshot(today)
+            except Exception as e:  # noqa: BLE001 - the closes are saved; the chart point is extra
+                note = f"net-worth snapshot failed ({type(e).__name__}: {e})"
+            ctx.log(note)
+            summary += f"; {note}"
         if not held:
             return JobResult("skipped", "no held symbols")
         if not saved and not calendar_complete(today) and not _any_dated(quotes, held, today):

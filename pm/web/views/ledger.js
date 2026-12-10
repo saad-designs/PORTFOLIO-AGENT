@@ -7,14 +7,14 @@ export function field(id, label, attrs = "", value = "") {
 }
 
 // No OPENING_POSITION here: opening positions go only through the Opening balance screen.
-const FIELDS_BY_TYPE = {
+export const FIELDS_BY_TYPE = {
   BUY: ["symbol", "quantity", "price", "fees"],
   SELL: ["symbol", "quantity", "price", "fees"],
   BONUS_SHARES: ["symbol", "quantity"],
   DIVIDEND: ["symbol", "amount", "tax_withheld"],
   DEPOSIT: ["amount"], WITHDRAWAL: ["amount"], FEE: ["amount"], ADJUSTMENT: ["amount"],
 };
-const LABELS = { symbol: "Symbol", quantity: "Quantity", price: "Price per share", fees: "Fees",
+export const LABELS = { symbol: "Symbol", quantity: "Quantity", price: "Price per share", fees: "Fees",
   amount: "Amount", tax_withheld: "Tax withheld" };
 
 function entryRow(e) {
@@ -170,7 +170,7 @@ function holdingsEditor(el, box, prefix, rows) {
 
 export function mountOpening(el) {
   let alive = true;
-  el.innerHTML = `<section class="card"><h2>Opening balance</h2><div id="body" class="muted">Loading the draft…</div></section>`;
+  el.innerHTML = `<section class="card"><h2>Starting position</h2><div id="body" class="muted">Loading the draft…</div></section>`;
   const body = el.querySelector("#body");
   api("/api/ledger/opening-draft").then((d) => {
     if (!alive) return;
@@ -211,7 +211,7 @@ export function mountOpening(el) {
 
 // ---------------------------------------------------------------- reconcile
 export function mountReconcile(el) {
-  el.innerHTML = `<section class="card"><h2>Reconcile with KTrade</h2>
+  el.innerHTML = `<section class="card"><h2>Your KTrade figures</h2>
     <p class="muted">Type what KTrade shows right now; the app compares it with the ledger.</p>
     <form id="rec" class="form">
       ${field("r-cash", "KTrade cash (Rs)", 'inputmode="decimal" required')}

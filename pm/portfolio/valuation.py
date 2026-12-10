@@ -30,8 +30,11 @@ def value_portfolio(state: LedgerState, quotes: dict[str, VerifiedQuote]) -> dic
         counts[status] = counts.get(status, 0) + 1
 
         invested = pos.invested
+        tv = vq.tv if vq is not None else None
         row = {
             "symbol": symbol,
+            "name": tv.name if tv is not None else None,
+            "sector": tv.sector if tv is not None else None,
             "shares": pos.shares,
             "avg_cost": pos.avg_cost,
             "invested": invested,
@@ -43,6 +46,7 @@ def value_portfolio(state: LedgerState, quotes: dict[str, VerifiedQuote]) -> dic
             "unrealized": None,
             "unrealized_pct": None,
             "day_change": None,
+            "day_change_pct": None,
             "weight_pct": None,
         }
         if status in EXCLUDED_STATUSES or quote is None:
@@ -57,6 +61,8 @@ def value_portfolio(state: LedgerState, quotes: dict[str, VerifiedQuote]) -> dic
                 row["unrealized_pct"] = (mv - invested) / invested * 100
             if quote.ldcp is not None:
                 row["day_change"] = pos.shares * (quote.price - quote.ldcp)
+                if quote.ldcp > 0:
+                    row["day_change_pct"] = (quote.price - quote.ldcp) / quote.ldcp * 100
         holdings.append(row)
 
     priced = [r for r in holdings if r["market_value"] is not None]

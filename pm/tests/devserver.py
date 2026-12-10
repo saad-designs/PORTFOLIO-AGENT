@@ -17,7 +17,7 @@ import bcrypt
 
 from pm.clock import now_pkt
 from pm.jobs.runner import JobResult, JobRunner, JobSpec
-from pm.prices.models import Quote, VerifiedQuote
+from pm.prices.models import Quote, TvQuote, VerifiedQuote
 from pm.tests.test_api import (FakeEngine, FakeLedger, FakeRuns, entry, make_deps,
                                make_settings)
 
@@ -75,11 +75,32 @@ class _FakeScheduler:
         return _FakeJob(t) if t else None
 
 
+NAMES = {"SYS": ("Systems Limited", "Technology Services"),
+         "OGDC": ("Oil & Gas Development Company", "Energy Minerals"),
+         "HUBC": ("The Hub Power Company", "Utilities")}
+
+
+class DevHistory:
+    """Ten days of net-worth points for the Home chart."""
+
+    def __init__(self, today):
+        self._today = today
+
+    async def list(self, limit=400):
+        base = [D("1000000"), D("1001200"), D("999800"), D("1003400"), D("1002100"),
+                D("1005600"), D("1004300"), D("1007900"), D("1006800"), D("1009100")]
+        return [{"session_date": self._today - timedelta(days=len(base) - i), "net_worth": v,
+                 "market_value": v - D("960000"), "cash": D("960000"), "invested": D("41500")}
+                for i, v in enumerate(base)]
+
+
 def _vq(symbol, price, status, reason, as_of, ldcp):
+    name, sector = NAMES[symbol]
+    tv = TvQuote(symbol, D(price), None, None, as_of, 900, name=name, sector=sector)
     q = Quote(symbol=symbol, price=D(price), change=None, change_pct=None, ldcp=D(ldcp),
               open=None, high=None, low=None, volume=None, circuit_low=None,
               circuit_high=None, as_of=as_of, source="psx", received_at=as_of)
-    return VerifiedQuote(symbol, status, reason, q, None)
+    return VerifiedQuote(symbol, status, reason, q, tv)
 
 
 def build_dev_app():
@@ -135,7 +156,8 @@ def build_dev_app():
     scheduler = _FakeScheduler({"prices": now + timedelta(minutes=1),
                                 "backup": now + timedelta(hours=9)})
 
-    deps = make_deps(ledger=ledger, engine=engine, runs=runs, runner=runner, db=DevDb())
+    deps = make_deps(ledger=ledger, engine=engine, runs=runs, runner=runner, db=DevDb(),
+                     history=DevHistory(today))
     deps.clock = now_pkt
     deps.scheduler = scheduler
     pw_hash = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(4)).decode()

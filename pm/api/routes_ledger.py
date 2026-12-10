@@ -109,6 +109,27 @@ async def add_entry(body: EntryIn, deps: AppDeps = Depends(get_deps)):
     return respond(saved, status_code=201)
 
 
+@router.post("/api/ledger/preview")
+async def preview_entry(body: EntryIn, deps: AppDeps = Depends(get_deps)):
+    """What the ledger would look like after this entry; saves nothing (422 if it's invalid)."""
+    _check_date(deps, body.trade_date)
+    symbol = normalize_symbol(body.symbol) if body.symbol else None
+    entry = LedgerEntry(None, body.entry_type, body.trade_date, symbol, body.quantity,
+                        body.price, body.fees, body.amount, body.tax_withheld, body.note)
+    existing = await _validate_append(deps, [entry])
+    before = compute_ledger(existing)
+    next_id = max((e.id or 0 for e in existing), default=0) + 1
+    after = compute_ledger(existing + [replace(entry, id=next_id)])
+
+    def pos(state, sym):
+        p = state.positions.get(sym) if sym else None
+        return None if p is None else {"shares": p.shares, "avg_cost": p.avg_cost,
+                                       "invested": p.invested}
+
+    return respond({"symbol": symbol, "before": pos(before, symbol), "after": pos(after, symbol),
+                    "cash_before": before.cash, "cash_after": after.cash})
+
+
 @router.post("/api/ledger/{entry_id}/void")
 async def void_entry(entry_id: int, body: VoidIn, deps: AppDeps = Depends(get_deps)):
     entries = await deps.repos.ledger.list_entries()

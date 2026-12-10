@@ -1,9 +1,10 @@
 // Service worker: caches the app shell (never /api), shows push notifications.
-const CACHE = "pm-shell-v1";
+const CACHE = "pm-shell-v2";
 const SHELL = [
   "/", "/index.html", "/styles.css", "/app.js", "/api.js", "/fmt.js", "/timers.js",
-  "/views/portfolio.js", "/views/agent.js", "/views/systems.js", "/views/more.js",
-  "/views/ledger.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png",
+  "/dec.js", "/icons.js", "/ui.js", "/views/home.js", "/views/portfolio.js", "/views/agent.js",
+  "/views/activity.js", "/views/more.js", "/views/ledger.js", "/views/trade.js",
+  "/manifest.webmanifest", "/icon-192.png", "/icon-512.png",
 ];
 
 self.addEventListener("install", (event) => {

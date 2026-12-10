@@ -34,6 +34,7 @@ class Repos:
     alert_rules: Any
     alerts: Any
     push_subs: Any
+    history: Any = None  # pm.store.repos.NetWorthRepo; None in tests that don't need it
 
 
 @dataclass

@@ -154,7 +154,15 @@ async def test_fetch_scan_posts_body_and_parses():
     body = json.loads(route.calls[0].request.content)
     assert body["symbols"]["tickers"] == ["PSX:SYS", "PSX:OGDC"]
     assert body["columns"] == ["close", "change", "change_abs", "volume", "update_mode", "time",
-                               "open", "high", "low"]
+                               "open", "high", "low", "description", "sector"]
+
+
+def test_parse_scan_reads_company_name_and_sector():
+    payload = {"data": [{"s": "PSX:SYS", "d": [118.86, -1.0, -1.22, 1, "delayed_streaming_900",
+                                               1796877000, 120.75, 121.24, 118.2,
+                                               "Systems Limited", "Technology Services"]}]}
+    q = parse_scan(payload)["SYS"]
+    assert q.name == "Systems Limited" and q.sector == "Technology Services"
 
 
 def test_parse_scan_reads_change_abs_and_day_range():

@@ -1,77 +1,95 @@
-// Agent screen: chat thread over the deterministic portfolio context.
+// Agent: chat over the deterministic portfolio context, with one-tap suggested questions.
 import { api } from "../api.js";
 import { esc, relTime } from "../fmt.js";
+import { icon } from "../icons.js";
+import { haptic } from "../ui.js";
+
+const SUGGESTIONS = [
+  "How did my portfolio do today?",
+  "Which holding is dragging my returns?",
+  "Is any price stale or excluded right now?",
+  "What should I consider trimming?",
+  "Summarise my sector exposure.",
+];
 
 function bubble(m) {
   const mine = m.role === "user";
   return `<div class="msg ${mine ? "me" : "ai"}">
     <div class="bubble">${esc(m.content).replace(/\n/g, "<br>")}</div>
-    ${!mine && m.model ? `<div class="meta">${esc(m.model)}</div>` : ""}
-    ${m.created_at ? `<div class="meta">${relTime(m.created_at)}</div>` : ""}
+    ${!mine && (m.model || m.created_at) ? `<div class="meta">${m.model ? esc(m.model) : ""}${m.model && m.created_at ? " · " : ""}${m.created_at ? relTime(m.created_at) : ""}</div>` : ""}
   </div>`;
 }
 
 export function mount(el) {
   let alive = true;
-  el.innerHTML = `
-    <section class="card">
-      <h2>Agent</h2>
-      <div id="thread" class="thread" aria-live="polite"><p class="muted">Loading…</p></div>
-      <p id="chat-err" class="err" role="alert" hidden></p>
-      <form id="chat-form" class="row">
+  el.innerHTML = `<div class="chat">
+    <div class="page-head"><div><h1>Agent</h1><p class="sub">Answers from your holdings, prices and system health.</p></div></div>
+    <div id="thread" class="thread" aria-live="polite"><div class="sk" style="height:60px;width:70%"></div></div>
+    <p id="chat-err" class="err" role="alert" hidden></p>
+    <div class="composer">
+      <div class="suggest" id="suggest">${SUGGESTIONS.map((s) => `<button type="button" data-q="${esc(s)}">${esc(s)}</button>`).join("")}</div>
+      <form id="chat-form">
         <label class="sr" for="q">Ask about your portfolio</label>
-        <input id="q" name="q" autocomplete="off" maxlength="4000" placeholder="Ask about your portfolio…" required>
-        <button class="btn primary" type="submit">Send</button>
+        <input id="q" name="q" autocomplete="off" maxlength="4000" placeholder="Ask about your portfolio" required>
+        <button class="send" type="submit" aria-label="Send">${icon("send", "ic-sm")}</button>
       </form>
-    </section>
-    <section class="card dashed">
-      <h2>Suggestions <span class="badge mute">Stage 3</span></h2>
-      <p class="muted">Buy, hold and sell suggestions will appear here once the research stage is built. Until then the agent only answers from your current portfolio, prices and system health.</p>
-    </section>`;
+    </div></div>`;
   const thread = el.querySelector("#thread");
   const err = el.querySelector("#chat-err");
   const form = el.querySelector("#chat-form");
   const input = el.querySelector("#q");
   const btn = form.querySelector("button");
+  let busy = false;
 
-  function scroll() { thread.scrollTop = thread.scrollHeight; }
+  const scroll = () => window.scrollTo({ top: document.body.scrollHeight });
 
   api("/api/chat").then((d) => {
     if (!alive) return;
     thread.innerHTML = d.messages.length ? d.messages.map(bubble).join("")
-      : `<p class="muted">No messages yet. Ask something like "which holdings have stale prices?"</p>`;
+      : `<div class="empty"><div class="big-ic">${icon("agent")}</div>Ask anything about your portfolio, or tap a suggestion below.</div>`;
     scroll();
   }).catch((e) => {
     if (alive && e.status !== 401) thread.innerHTML = `<p class="err">Could not load chat history: ${esc(e.message)}</p>`;
   });
 
-  form.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const question = input.value.trim();
-    if (!question) return;
+  async function ask(question) {
+    if (!question || busy) return;
+    busy = true;
     err.hidden = true;
-    btn.disabled = true; input.disabled = true;
-    if (thread.querySelector("p.muted")) thread.innerHTML = "";
+    btn.disabled = true;
+    haptic();
+    thread.querySelector(".empty")?.remove();
     thread.insertAdjacentHTML("beforeend", bubble({ role: "user", content: question }));
-    thread.insertAdjacentHTML("beforeend", `<div class="msg ai" id="pending"><div class="bubble muted">Thinking…</div></div>`);
+    thread.insertAdjacentHTML("beforeend", `<div class="msg ai" id="pending"><div class="bubble typing" aria-label="Thinking"><i></i><i></i><i></i></div></div>`);
+    input.value = "";
     scroll();
     try {
       const r = await api("/api/chat", { method: "POST", body: { question } });
-      input.value = "";
       el.querySelector("#pending")?.remove();
-      thread.insertAdjacentHTML("beforeend", bubble({ role: "assistant", content: r.reply, model: r.model }));
+      thread.insertAdjacentHTML("beforeend", bubble({ role: "assistant", content: r.reply, model: r.model, created_at: new Date().toISOString() }));
     } catch (e) {
       el.querySelector("#pending")?.remove();
       if (e.status !== 401) {
+        input.value = question;
         err.textContent = e.status === 503 ? "AI temporarily unavailable. Try again in a minute." : e.message;
         err.hidden = false;
       }
     } finally {
-      btn.disabled = false; input.disabled = false;
-      if (alive) input.focus();
+      busy = false;
+      btn.disabled = false;
       scroll();
     }
+  }
+
+  form.addEventListener("submit", (ev) => { ev.preventDefault(); ask(input.value.trim()); });
+  el.querySelector("#suggest").addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-q]");
+    if (b) ask(b.dataset.q);
   });
+
+  // "Ask the agent about SYS" from a holding sheet lands here with the question filled in
+  const pre = sessionStorage.getItem("pm.ask");
+  if (pre) { sessionStorage.removeItem("pm.ask"); input.value = pre; input.focus(); }
 
   return () => { alive = false; };
 }

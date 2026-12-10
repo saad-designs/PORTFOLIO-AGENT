@@ -264,6 +264,7 @@ def make_deps(**over):
         alert_rules=over.pop("rules", FakeRules()),
         alerts=FakeAlerts(),
         push_subs=FakePush(),
+        history=over.pop("history", None),
     )
     runner = over.pop("runner", None)
     if runner is None:
@@ -307,8 +308,25 @@ PROTECTED = [
     ("post", "/api/alert-rules"), ("delete", "/api/alert-rules/1"), ("get", "/api/alerts"),
     ("post", "/api/alerts/test"),
     ("get", "/api/push/vapid-key"), ("post", "/api/push/subscribe"),
-    ("post", "/api/push/unsubscribe"),
+    ("post", "/api/push/unsubscribe"), ("get", "/api/history/networth"),
 ]
+
+
+def test_networth_history_endpoint():
+    from datetime import date
+
+    class FakeHistory:
+        async def list(self):
+            return [{"session_date": date(2026, 12, 10), "net_worth": D("54605.47"),
+                     "market_value": D("49712.30"), "cash": D("4893.17"),
+                     "invested": D("50919.68")}]
+
+    with client_for(make_deps()) as c:
+        assert c.get("/api/history/networth").json() == {"points": []}
+    with client_for(make_deps(history=FakeHistory())) as c:
+        pts = c.get("/api/history/networth").json()["points"]
+        assert pts == [{"date": "2026-12-10", "net_worth": "54605.47", "market_value": "49712.30",
+                        "cash": "4893.17", "invested": "50919.68"}]
 
 
 def test_protected_routes_401_without_session():
@@ -358,6 +376,25 @@ def test_portfolio_unavailable_when_db_down():
         assert body["holdings"] == []
         assert body["totals"] is None
         assert body["session_state"] == "open"
+
+
+def test_ledger_preview_shows_result_without_saving():
+    ledger = FakeLedger([entry(1, "BUY", symbol="LUCK", quantity=D(10), price=D(500))])
+    with client_for(make_deps(ledger=ledger)) as c:
+        r = c.post("/api/ledger/preview", json={"entry_type": "BUY", "trade_date": "2026-12-02",
+                                                "symbol": "luck", "quantity": "10",
+                                                "price": "600"})
+        assert r.status_code == 200, r.text
+        b = r.json()
+        assert b["symbol"] == "LUCK"
+        assert D(b["before"]["shares"]) == 10 and D(b["after"]["shares"]) == 20
+        assert D(b["after"]["avg_cost"]) == 550
+        assert D(b["cash_after"]) == D(b["cash_before"]) - 6000
+        r = c.post("/api/ledger/preview", json={"entry_type": "SELL", "trade_date": "2026-12-02",
+                                                "symbol": "LUCK", "quantity": "11",
+                                                "price": "510"})
+        assert r.status_code == 422
+        assert len(ledger.entries) == 1
 
 
 def test_ledger_rejects_oversell_with_message():

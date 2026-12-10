@@ -29,7 +29,8 @@ async def test_migrate_is_idempotent(db):
     await db.migrate()
     async with db.connection() as conn:
         cur = await conn.execute("select count(*) from pm.schema_migrations")
-        assert (await cur.fetchone())[0] == 1
+        from pm.store.db import MIGRATIONS_DIR
+        assert (await cur.fetchone())[0] == len(list(MIGRATIONS_DIR.glob("*.sql")))
     assert await db.ping() is True
 
 
@@ -166,7 +167,8 @@ def _vq(status="live"):
     q = Quote("OGDC", D("123.45"), D("1.2"), D("0.98"), D("122.25"), D("122"), D("124"),
               D("121.5"), 1000, D("110"), D("134"), t, "psx", t)
     tv = TvQuote("OGDC", D("123.4"), D("0.9"), 900, t, 900,
-                 change_abs=D("-1.1"), open=D("124"), high=D("125"), low=D("122.5"))
+                 change_abs=D("-1.1"), open=D("124"), high=D("125"), low=D("122.5"),
+                 name="Oil & Gas Development Company", sector="Energy Minerals")
     return VerifiedQuote("OGDC", status, "ok", q, tv)
 
 
@@ -180,6 +182,19 @@ async def test_quotes_roundtrip(db):
     assert (await repo.latest()) == {"OGDC": vq2}
     await repo.upsert(VerifiedQuote("SYS", "live", "ok", _vq().quote, None))
     assert (await repo.latest())["SYS"].tv is None
+
+
+async def test_networth_history_upsert_and_list(db):
+    from datetime import date
+
+    from pm.store.repos import NetWorthRepo
+    repo = NetWorthRepo(db)
+    await repo.upsert(date(2026, 12, 10), D("54605.47"), D("49712.30"), D("4893.17"), D("50919.68"))
+    await repo.upsert(date(2026, 12, 9), D("54000"), D("49100"), D("4900"), D("50919.68"))
+    await repo.upsert(date(2026, 12, 10), D("54700"), D("49806.83"), D("4893.17"), D("50919.68"))
+    rows = await repo.list()
+    assert [r["session_date"] for r in rows] == [date(2026, 12, 9), date(2026, 12, 10)]
+    assert rows[-1]["net_worth"] == D("54700")
 
 
 def test_tv_json_without_new_fields_still_loads():

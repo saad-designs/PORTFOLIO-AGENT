@@ -2,20 +2,22 @@
 import { api } from "../api.js";
 import { esc, relTime, number } from "../fmt.js";
 import { field, mountLedger, mountOpening, mountReconcile } from "./ledger.js";
+import { icon } from "../icons.js";
+import { openTrade } from "./trade.js";
 
 const SECTIONS = [
-  ["ledger", "Ledger", "Entries, add, void"],
-  ["opening", "Opening balance", "Prefilled draft, confirm once"],
-  ["reconcile", "Reconcile", "Compare with KTrade"],
-  ["watchlist", "Watchlist", "Symbols tracked without holding them"],
-  ["alerts", "Alert rules", "Price and move alerts"],
-  ["notifications", "Notifications", "Push on this device"],
+  ["ledger", "Ledger", "Every entry; add or void", "book"],
+  ["reconcile", "Reconcile", "Compare with KTrade", "scale"],
+  ["alerts", "Alert rules", "Price and move alerts", "bell"],
+  ["notifications", "Notifications", "Push on this device", "alert"],
+  ["watchlist", "Watchlist", "Track prices without holding", "star"],
+  ["opening", "Opening balance", "Set once at the start", "flag"],
 ];
 
 function mountWatchlist(el) {
   let alive = true;
   let symbols = [];
-  el.innerHTML = `<section class="card"><h2>Watchlist</h2>
+  el.innerHTML = `<section class="card">
     <p class="muted">Prices are tracked for these symbols even if you don't hold them.</p>
     <div id="wl" class="chips muted">Loading…</div>
     <form id="wl-form" class="row">
@@ -54,7 +56,7 @@ const KIND = { above: "price rises above", below: "price falls below", move_pct:
 
 function mountAlerts(el) {
   let alive = true;
-  el.innerHTML = `<section class="card"><h2>Alert rules</h2>
+  el.innerHTML = `<section class="card"><h2>New rule</h2>
     <form id="ar" class="form">
       ${field("ar-sym", "Symbol", 'autocapitalize="characters" maxlength="10" required')}
       <div class="field"><label for="ar-kind">Alert when</label>
@@ -104,7 +106,7 @@ function urlBase64ToUint8Array(b64) {
 }
 
 function mountNotifications(el) {
-  el.innerHTML = `<section class="card"><h2>Notifications</h2>
+  el.innerHTML = `<section class="card">
     <p class="muted">Alerts arrive as push notifications on this device (WhatsApp is the backup).</p>
     <p id="n-state" aria-live="polite"></p>
     <div class="row"><button class="btn primary" id="n-enable">Enable notifications</button>
@@ -171,17 +173,21 @@ function mountNotifications(el) {
 
 export function mount(el, sub, ctx) {
   if (!sub) {
-    el.innerHTML = `<section class="card"><h2>More</h2><ul class="menu">
-      ${SECTIONS.map(([id, t, d]) => `<li><a href="#more/${id}"><b>${t}</b><span class="muted small">${d}</span></a></li>`).join("")}
-      <li><button class="linklike" id="logout"><b>Log out</b><span class="muted small">End this session</span></button></li></ul></section>`;
+    el.innerHTML = `<div class="page-head"><h1>More</h1></div>
+      <section class="card"><ul class="menu">
+      <li><a href="#" id="trade"><span class="lead">${icon("plus")}</span><span class="txt"><b>Add trade</b><span>Buy, sell, dividend or cash</span></span><span class="chev">${icon("chevron", "ic-sm")}</span></a></li>
+      ${SECTIONS.map(([id, t, d, ic]) => `<li><a href="#more/${id}"><span class="lead">${icon(ic)}</span><span class="txt"><b>${t}</b><span>${d}</span></span><span class="chev">${icon("chevron", "ic-sm")}</span></a></li>`).join("")}
+      </ul></section>
+      <section class="card"><ul class="menu"><li><button class="linklike" id="logout" style="border-top:0"><span class="lead" style="color:var(--loss)">${icon("logout")}</span><span class="txt"><b>Log out</b><span>End this session</span></span></button></li></ul></section>`;
     el.querySelector("#logout").addEventListener("click", () => ctx.logout());
+    el.querySelector("#trade").addEventListener("click", (ev) => { ev.preventDefault(); openTrade({}); });
     return () => {};
   }
   const fns = { ledger: mountLedger, opening: mountOpening, reconcile: mountReconcile,
     watchlist: mountWatchlist, alerts: mountAlerts, notifications: mountNotifications };
   const title = (SECTIONS.find((s) => s[0] === sub) || [])[1] || "";
   const back = document.createElement("div");
-  back.innerHTML = `<a class="back" href="#more">‹ More${title ? " · " + esc(title) : ""}</a>`;
+  back.innerHTML = `<a class="back" href="#more">${icon("back", "ic-sm")}More</a><div class="page-head" style="margin-top:0"><h1>${esc(title)}</h1></div>`;
   const body = document.createElement("div");
   el.replaceChildren(back, body);
   return (fns[sub] || (() => () => {}))(body);

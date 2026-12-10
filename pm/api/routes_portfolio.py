@@ -50,6 +50,21 @@ async def get_portfolio(deps: AppDeps = Depends(get_deps)):
     return respond(await portfolio_view(deps))
 
 
+@router.get("/api/history/networth")
+async def get_networth_history(deps: AppDeps = Depends(get_deps)):
+    """Daily net-worth points (oldest first) for the Home chart; empty until the first EOD run."""
+    if deps.repos.history is None:
+        return respond({"points": []})
+    try:
+        rows = await deps.repos.history.list()
+    except DB_ERRORS as e:
+        return respond({"points": [], "error": str(e) or "database unavailable"})
+    return respond({"points": [
+        {"date": r["session_date"].isoformat(), "net_worth": r["net_worth"],
+         "market_value": r["market_value"], "cash": r["cash"], "invested": r["invested"]}
+        for r in rows]})
+
+
 class WatchlistIn(BaseModel):
     symbols: list[str] = Field(max_length=200)
 

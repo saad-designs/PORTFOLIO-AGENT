@@ -2,21 +2,27 @@
 import { api, ApiError, onAuthRequired, markAuthenticated, requireLogin, isAuthRequired } from "./api.js";
 import { every, stopAll } from "./timers.js";
 import { tickRelTimes, toggleAbs } from "./fmt.js";
+import { icon } from "./icons.js";
+import { applyPrivacy, closeSheet } from "./ui.js";
+import * as home from "./views/home.js";
 import * as portfolio from "./views/portfolio.js";
 import * as agent from "./views/agent.js";
-import * as systems from "./views/systems.js";
+import * as activity from "./views/activity.js";
 import * as more from "./views/more.js";
 
 const root = document.getElementById("app");
 const TABS = [
-  ["portfolio", "Portfolio", "▤", portfolio],
-  ["agent", "Agent", "✦", agent],
-  ["systems", "Systems", "⚙", systems],
-  ["more", "More", "☰", more],
+  ["home", "Home", "home", home],
+  ["holdings", "Holdings", "holdings", portfolio],
+  ["agent", "Agent", "agent", agent],
+  ["activity", "Activity", "activity", activity],
+  ["more", "More", "more", more],
 ];
+const ALIASES = { portfolio: "home", systems: "activity" }; // old links and bookmarks
 
 let loginShown = false;
 let cleanup = null;
+applyPrivacy();
 
 // ---------------------------------------------------------------- login
 function showLogin(message = "") {
@@ -26,14 +32,17 @@ function showLogin(message = "") {
     return;
   }
   loginShown = true;
+  closeSheet();
   if (cleanup) { cleanup(); cleanup = null; }
   stopAll();
   root.innerHTML = `<main class="login">
+    <div class="mark">${icon("holdings")}</div>
     <h1>Portfolio Manager</h1>
-    <form id="login" class="card form">
+    <p class="sub">Your PSX portfolio, priced honestly.</p>
+    <form id="login" class="form">
       <div class="field"><label for="pw">Password</label>
         <input id="pw" type="password" autocomplete="current-password" required autofocus></div>
-      <button class="btn primary" type="submit">Log in</button>
+      <button class="btn primary block" type="submit">Log in</button>
       <p id="login-err" class="err" role="alert" hidden></p>
     </form></main>`;
   const form = root.querySelector("#login");
@@ -66,13 +75,15 @@ onAuthRequired(() => { portfolio.reset(); showLogin(); });
 
 // ---------------------------------------------------------------- shell + router
 function parseHash() {
-  const [tab, sub] = location.hash.replace(/^#/, "").split("/");
-  return [TABS.some((t) => t[0] === tab) ? tab : "portfolio", sub || ""];
+  let [tab, sub] = location.hash.replace(/^#/, "").split("/");
+  tab = ALIASES[tab] || tab;
+  return [TABS.some((t) => t[0] === tab) ? tab : "home", sub || ""];
 }
 
 function renderView() {
   if (isAuthRequired() || loginShown) return;
   const [tab, sub] = parseHash();
+  closeSheet();
   if (cleanup) { cleanup(); cleanup = null; }
   document.querySelectorAll("nav.tabs a").forEach((a) => {
     const on = a.dataset.tab === tab;
@@ -95,8 +106,9 @@ async function logout() {
 function startApp() {
   root.innerHTML = `<div class="shell">
     <nav class="tabs" aria-label="Main">
-      ${TABS.map(([id, label, icon]) => `<a href="#${id}" data-tab="${id}"><span class="ic" aria-hidden="true">${icon}</span><span>${label}</span></a>`).join("")}
+      ${TABS.map(([id, label, ic]) => `<a href="#${id}" data-tab="${id}">${icon(ic)}<span>${label}</span></a>`).join("")}
     </nav>
+    <div class="ptr" id="ptr" aria-hidden="true">${icon("refresh")}</div>
     <main id="view"></main></div>`;
   every("tick", () => tickRelTimes(), 1000); // skipped while the page is hidden
   renderView();
@@ -105,7 +117,7 @@ function startApp() {
 window.addEventListener("hashchange", renderView);
 document.addEventListener("click", (ev) => {
   const t = ev.target.closest("time[data-asof]");
-  if (t) toggleAbs(t);
+  if (t && !t.closest("button")) toggleAbs(t);
 });
 
 if ("serviceWorker" in navigator) {

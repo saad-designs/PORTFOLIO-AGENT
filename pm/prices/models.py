@@ -38,6 +38,8 @@ class TvQuote:
     open: Decimal | None = None
     high: Decimal | None = None
     low: Decimal | None = None
+    name: str | None = None    # company name ("Systems Limited")
+    sector: str | None = None  # TradingView sector ("Technology Services")
 
 
 QuoteStatus = Literal["live", "delayed", "stale", "closed", "suspect", "unavailable"]

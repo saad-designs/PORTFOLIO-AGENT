@@ -86,6 +86,8 @@ def _tv_to_json(tv: TvQuote | None) -> dict | None:
         "provider_time": tv.provider_time.isoformat(),
         "delay_seconds": tv.delay_seconds,
         **{k: None if getattr(tv, k) is None else str(getattr(tv, k)) for k in _TV_EXTRA},
+        "name": tv.name,
+        "sector": tv.sector,
     }
 
 
@@ -101,6 +103,8 @@ def _tv_from_json(d: dict | None) -> TvQuote | None:
         delay_seconds=d["delay_seconds"],
         # rows written before these fields existed simply lack them
         **{k: None if d.get(k) is None else Decimal(d[k]) for k in _TV_EXTRA},
+        name=d.get("name"),
+        sector=d.get("sector"),
     )
 
 
@@ -145,6 +149,33 @@ class QuoteRepo:
                 "on conflict (symbol, session_date) do update set close = excluded.close",
                 (symbol, session_date, close),
             )
+
+
+class NetWorthRepo:
+    """Daily net-worth snapshots (one per session date; a re-run overwrites that day)."""
+
+    def __init__(self, db: Database):
+        self._db = db
+
+    async def upsert(self, session_date: date, net_worth: Decimal, market_value: Decimal,
+                     cash: Decimal, invested: Decimal) -> None:
+        async with self._db.connection() as conn:
+            await conn.execute(
+                "insert into pm.networth_daily (session_date, net_worth, market_value, cash, "
+                "invested) values (%s,%s,%s,%s,%s) on conflict (session_date) do update set "
+                "net_worth = excluded.net_worth, market_value = excluded.market_value, "
+                "cash = excluded.cash, invested = excluded.invested, recorded_at = now()",
+                (session_date, net_worth, market_value, cash, invested),
+            )
+
+    async def list(self, limit: int = 400) -> list[dict]:
+        async with self._db.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    "select session_date, net_worth, market_value, cash, invested "
+                    "from pm.networth_daily order by session_date desc limit %s", (limit,))
+                rows = await cur.fetchall()
+        return list(reversed(rows))
 
 
 _JOB_COLS = "id, job, trigger, status, started_at, finished_at, summary, items, error, log"
