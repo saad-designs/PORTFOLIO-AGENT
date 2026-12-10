@@ -1,0 +1,75 @@
+# Project name: pm   (always run with: docker compose -p pm -f deploy/compose.pm.yml ...)
+# Always pass: --env-file <pm.env>   (source for PM_DOMAIN / DUCKDNS_* interpolation)
+# Required in the shell: PM_TAG (the image tag to run, normally a git SHA).
+# Optional: PM_OLD_ENV (old app .env path), PM_ENV (pm.env path).
+
+# Every service: Docker's json-file logs, rotated at 10 MB, 5 files kept (50 MB max each).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  pm-api:
+    image: pm-api:${PM_TAG:?set PM_TAG to the image tag to run}
+    env_file:
+      - ${PM_OLD_ENV:-/home/ubuntu/PORTFOLIO-AGENT/.env}
+      - ${PM_ENV:-/home/ubuntu/pm-deploy/pm.env}
+    volumes:
+      - pm-backups:/backups
+    networks:
+      pm: {}
+      portfolio-agent_default: {}
+    restart: unless-stopped
+    logging: *logging
+    # No published ports: only Caddy is reachable from outside.
+
+  caddy:
+    image: caddy:2.8.4
+    environment:
+      PM_DOMAIN: ${PM_DOMAIN:?set PM_DOMAIN in pm.env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      pm:
+        ipv4_address: 172.30.0.10
+    restart: unless-stopped
+    logging: *logging
+
+  duckdns:
+    image: curlimages/curl:8.11.1
+    environment:
+      DUCKDNS_SUBDOMAIN: ${DUCKDNS_SUBDOMAIN:?set DUCKDNS_SUBDOMAIN in pm.env}
+      DUCKDNS_TOKEN: ${DUCKDNS_TOKEN:?set DUCKDNS_TOKEN in pm.env}
+    entrypoint: ["/bin/sh", "-c"]
+    # Prints only OK or KO, never the URL or the token. $$ is compose escaping for a literal $.
+    command:
+      - |
+        while true; do
+          r=$$(curl -s --max-time 20 "https://www.duckdns.org/update?domains=$${DUCKDNS_SUBDOMAIN}&token=$${DUCKDNS_TOKEN}&ip=" || true)
+          case "$$r" in OK*) echo "$$(date -u +%FT%TZ) duckdns OK" ;; *) echo "$$(date -u +%FT%TZ) duckdns KO" ;; esac
+          sleep 300
+        done
+    networks:
+      - pm
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  pm-backups:
+  caddy-data:
+  caddy-config:
+
+networks:
+  pm:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  portfolio-agent_default:
+    external: true

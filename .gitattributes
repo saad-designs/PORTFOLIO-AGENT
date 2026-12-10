@@ -1,0 +1,7 @@
+deploy/*.sh text eol=lf
+deploy/*.service text eol=lf
+deploy/*.timer text eol=lf
+deploy/caddy/Caddyfile text eol=lf
+deploy/*.yml text eol=lf
+deploy/*.md text eol=lf
+pm/Dockerfile text eol=lf

@@ -1,0 +1,57 @@
+name: pm-ci
+
+# No path filter: every commit gets a "pm-tests" check, because the server's updater
+# only deploys commits whose pm-tests check succeeded.
+on:
+  push:
+    branches: ["main", "feat/**"]
+  pull_request:
+    branches: ["main", "feat/**"]
+
+jobs:
+  pm-tests:
+    name: pm-tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PM_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --require-hashes -r pm/requirements.txt
+      - run: python -m pytest -c pm/pytest.ini pm/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: node --check
+        run: |
+          # An unmatched glob stays literal, so a missing file fails the step.
+          for f in pm/web/*.js pm/web/views/*.js whatsapp_bridge/whatsapp_bridge.js; do
+            echo "node --check $f"
+            node --check "$f"
+          done
+      - name: deploy files are valid
+        env:
+          PM_TAG: ci
+        run: |
+          printf 'PLACEHOLDER=1\n' > "$RUNNER_TEMP/old.env"
+          printf 'PM_DOMAIN=example.duckdns.org\nDUCKDNS_SUBDOMAIN=example\nDUCKDNS_TOKEN=placeholder\n' > "$RUNNER_TEMP/pm.env"
+          PM_OLD_ENV="$RUNNER_TEMP/old.env" PM_ENV="$RUNNER_TEMP/pm.env" \
+            docker compose --env-file "$RUNNER_TEMP/pm.env" -p pm -f deploy/compose.pm.yml config -q
+          bash -n deploy/pm-updater.sh
+      - name: Caddyfile is valid
+        run: |
+          docker run --rm -e PM_DOMAIN=example.com -v "$PWD/deploy/caddy:/etc/caddy:ro" \
+            caddy:2.8.4 caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
