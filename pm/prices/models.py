@@ -32,8 +32,12 @@ class TvQuote:
     price: Decimal
     change_pct: Decimal | None
     volume: int | None
-    provider_time: datetime
+    provider_time: datetime  # start of TradingView's current daily bar, not the last-trade time
     delay_seconds: int
+    change_abs: Decimal | None = None
+    open: Decimal | None = None
+    high: Decimal | None = None
+    low: Decimal | None = None
 
 
 QuoteStatus = Literal["live", "delayed", "stale", "closed", "suspect", "unavailable"]

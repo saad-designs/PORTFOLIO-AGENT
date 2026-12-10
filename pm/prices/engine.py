@@ -9,13 +9,16 @@ from typing import Awaitable, Callable
 from pm.clock import PKT, now_pkt
 from pm.market_calendar import calendar_complete, next_session_start, session_state
 from pm.prices.models import Quote, TvQuote, VerifiedQuote
-from pm.prices.status import classify_quote
+from pm.prices.status import classify_quote, classify_tv_fallback
 
 log = logging.getLogger("pm.prices.engine")
 
 OPEN_INTERVAL_S = 20
 CLOSED_INTERVAL_S = 1800
 SUMMARY_WINDOW = timedelta(minutes=15)
+# When PSX failed for every symbol but TradingView priced all of them, PSX is retried only
+# this often (its site blocks some server regions outright; no point asking every 20 s).
+PSX_RETRY = timedelta(minutes=10)
 STALE_CYCLES = 3
 _GOOD = ("live", "closed")
 _BAD = ("unavailable", "suspect", "stale")
@@ -71,6 +74,10 @@ class PriceEngine:
         self._started_at: datetime | None = None
         self._scheduled_interval: int | None = None
         self.cycle_errors = 0
+        self._psx_retry_at: datetime | None = None
+        self._psx_last_error = ""
+        self._fallback_count = 0
+        self._psx_error_count = 0
 
     # ------------------------------------------------------------------ public
 
@@ -125,6 +132,8 @@ class PriceEngine:
             "last_cycle_at": self.last_cycle_at.isoformat() if self.last_cycle_at else None,
             "counts": counts,
             "source_down": self.source_down,
+            "psx_errors": self._psx_error_count,
+            "tradingview_fallback": self._fallback_count,
         }
 
     async def cycle(self) -> dict[str, VerifiedQuote]:
@@ -150,10 +159,15 @@ class PriceEngine:
             self.last_cycle_at = now
             return {}
 
-        try:
-            psx = await self._fetch_psx(symbols)
-        except Exception as e:  # whole fetch blew up: every symbol failed
-            psx = {s: e for s in symbols}
+        if self._psx_retry_at is not None and now < self._psx_retry_at:
+            skipped = RuntimeError(f"not retried until {self._psx_retry_at:%H:%M}; "
+                                   f"last error {self._psx_last_error[:80]}")
+            psx = {s: skipped for s in symbols}
+        else:
+            try:
+                psx = await self._fetch_psx(symbols)
+            except Exception as e:  # whole fetch blew up: every symbol failed
+                psx = {s: e for s in symbols}
 
         note = ""
         try:
@@ -165,6 +179,7 @@ class PriceEngine:
 
         result: dict[str, VerifiedQuote] = {}
         errors: dict[str, str] = {}
+        fallback: set[str] = set()
         for s in symbols:
             got = psx.get(s)
             if isinstance(got, Quote):
@@ -173,7 +188,18 @@ class PriceEngine:
                 msg = _err(got) if isinstance(got, BaseException) else "no data"
                 errors[s] = msg
                 prev = self.latest.get(s)
-                if prev is not None and prev.quote is not None:
+                tvq = tv.get(s)
+                prev_psx_newer = (
+                    prev is not None and prev.quote is not None and tvq is not None
+                    and prev.quote.source != "tradingview"
+                    and now - timedelta(seconds=tvq.delay_seconds)
+                    < (prev.quote.as_of or prev.quote.received_at)
+                    <= now + timedelta(seconds=60)  # a future-dated PSX time is not "newer"
+                )
+                if tvq is not None and not prev_psx_newer:
+                    result[s] = classify_tv_fallback(s, tvq, msg, now, session)
+                    fallback.add(s)
+                elif prev is not None and prev.quote is not None:
                     vq = classify_quote(s, prev.quote, None, tv.get(s), now, session)
                     status = "delayed" if vq.status == "live" else vq.status
                     when = (prev.quote.as_of or prev.quote.received_at).astimezone(PKT)
@@ -185,17 +211,34 @@ class PriceEngine:
                 else:
                     result[s] = classify_quote(s, None, msg, tv.get(s), now, session)
 
+        if len(errors) == len(symbols) and fallback == set(symbols):
+            # PSX gave nothing, TradingView covered everything: stop asking PSX every cycle.
+            if self._psx_retry_at is None or now >= self._psx_retry_at:
+                self._psx_last_error = next(iter(errors.values()))
+                self._psx_retry_at = now + PSX_RETRY
+        else:
+            # PSX answered for some symbols, or TradingView no longer covers everything:
+            # ask PSX again on the next cycle.
+            self._psx_retry_at = None
+        if fallback:
+            extra = f"PSX unavailable for {len(fallback)} symbols; priced from TradingView"
+            note = f"{note}; {extra}" if note else extra
+
         self.latest = result
         self.last_cycle_at = now
         self.last_note = note
         counts = Counter(v.status for v in result.values())
         self._counts = dict(counts)
-        down = len(errors) == len(symbols)
+        self._fallback_count = len(fallback)
+        self._psx_error_count = len(errors)
+        # "Down" means no source could price anything, not merely that PSX failed.
+        unserved = {s: m for s, m in errors.items() if s not in fallback}
+        down = len(unserved) == len(symbols)
         self.source_down = down
 
         await self._persist(result)
         await self._guard(self._on_alert_check(result), "alert check")
-        await self._track_source(down, errors, now)
+        await self._track_source(down, unserved, now)
         await self._track_stale(session, result, now, down)
         self._account_window(now, symbols, counts, down)
         await self._maybe_flush_window(now)

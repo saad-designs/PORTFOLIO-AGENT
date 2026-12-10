@@ -65,6 +65,47 @@ def _tv_reason(quote: Quote, tv: TvQuote | None, now: datetime) -> str | None:
     )
 
 
+def classify_tv_fallback(
+    symbol: str,
+    tv: TvQuote,
+    psx_error: str,
+    now: datetime,
+    session: SessionState,
+) -> VerifiedQuote:
+    """PSX could not be fetched (e.g. its site blocks the server's region): price the symbol
+    from TradingView instead. Never "live" while TradingView is delayed; the reason says
+    where the price came from and how old it is."""
+    ldcp = tv.price - tv.change_abs if tv.change_abs is not None else None
+    bar_day = tv.provider_time.astimezone(PKT).date()
+    # A bar from an earlier session carries that session's date, so the end-of-day job never
+    # saves it as today's close.
+    as_of = (now - timedelta(seconds=tv.delay_seconds)
+             if bar_day == now.astimezone(PKT).date() else tv.provider_time)
+    quote = Quote(
+        symbol=symbol, price=tv.price, change=tv.change_abs, change_pct=tv.change_pct,
+        ldcp=ldcp if ldcp is not None and ldcp > 0 else None,
+        open=tv.open, high=tv.high, low=tv.low, volume=tv.volume,
+        circuit_low=None, circuit_high=None,
+        as_of=as_of, source="tradingview", received_at=now,
+    )
+
+    def result(status, reason):
+        return VerifiedQuote(symbol=symbol, status=status, reason=reason, quote=quote, tv=tv)
+
+    mins = tv.delay_seconds // 60
+    src = f"TradingView price, {mins} min delayed" if mins else "TradingView price"
+    why = f"PSX unavailable ({psx_error[:60]})"
+    if session in ("open", "unverified"):
+        if bar_day != now.astimezone(PKT).date():
+            return result("stale", f"{why}; TradingView has no trade today yet "
+                                   f"(last session {bar_day:%d %b})")
+        if session == "unverified":
+            return result("delayed", f"PSX calendar for this year not loaded; {src}; {why}")
+        return result("live" if tv.delay_seconds == 0 else "delayed", f"{src}; {why}")
+    return result("closed", f"market closed ({session}); closing price of {bar_day:%d %b} "
+                            f"from TradingView; {why}")
+
+
 def classify_quote(
     symbol: str,
     quote: Quote | None,
