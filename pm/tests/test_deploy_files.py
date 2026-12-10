@@ -32,8 +32,10 @@ def test_updater_validates_caddyfile_before_reload():
     text = (ROOT / "deploy" / "pm-updater.sh").read_text(encoding="utf-8")
     body = text[text.index("caddy_refresh() {"):]
     body = body[:body.index("\n}\n")]
-    validate = body.index("dc run --rm --no-deps caddy caddy validate --adapter caddyfile "
-                          "--config /etc/caddy/Caddyfile")
+    # Standalone container: `dc run caddy` would claim the running Caddy's fixed IP and fail.
+    assert "dc run" not in body
+    validate = body.index('docker run --rm -v "$DIR/deploy/caddy:/etc/caddy:ro" caddy:2.8.4')
+    assert body.index("caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile") > validate
     invalid = body.index('log "Caddyfile invalid, keeping current Caddy')
     reload_ = body.index("dc exec -T caddy caddy reload --config /etc/caddy/Caddyfile "
                          "--adapter caddyfile")
@@ -45,7 +47,28 @@ def test_ci_validates_caddyfile():
     ci = yaml.safe_load((ROOT / ".github" / "workflows" / "pm-ci.yml").read_text(encoding="utf-8"))
     runs = " ".join(s.get("run", "") for s in ci["jobs"]["pm-tests"]["steps"])
     assert "caddy:2.8.4 caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile" in runs
-    assert "-e PM_DOMAIN=example.com" in runs
+
+
+def test_tailscale_funnel_layout():
+    """Public HTTPS comes from Tailscale Funnel on the host; nothing is exposed publicly here."""
+    compose = yaml.safe_load((ROOT / "deploy" / "compose.pm.yml").read_text(encoding="utf-8"))
+    services = compose["services"]
+    assert set(services) == {"pm-api", "caddy"}  # no DuckDNS updater any more
+    assert "ports" not in services["pm-api"]
+    assert services["caddy"]["ports"] == ["127.0.0.1:8080:8080"]  # loopback only
+    assert services["caddy"]["networks"]["pm"]["ipv4_address"] == "172.30.0.10"
+    ipam = compose["networks"]["pm"]["ipam"]["config"][0]
+    assert ipam == {"subnet": "172.30.0.0/24", "gateway": "172.30.0.1"}
+
+    caddyfile = (ROOT / "deploy" / "caddy" / "Caddyfile").read_text(encoding="utf-8")
+    assert "auto_https off" in caddyfile
+    assert "trusted_proxies static 172.30.0.1/32" in caddyfile
+    assert ":8080 {" in caddyfile
+    assert "reverse_proxy pm-api:8001" in caddyfile
+    assert "header_up X-Forwarded-Proto https" in caddyfile
+
+    dockerfile = (ROOT / "pm" / "Dockerfile").read_text(encoding="utf-8")
+    assert "--forwarded-allow-ips=172.30.0.10,172.30.0.1" in dockerfile
 
 
 def test_deploy_text_files_use_lf():

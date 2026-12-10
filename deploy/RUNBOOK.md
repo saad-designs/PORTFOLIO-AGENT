@@ -4,7 +4,7 @@ This is written for the owner, step by step. Run every command on the Oracle ser
 
 How it works, in one paragraph: a small program on the server (the "updater") looks at GitHub every 2 minutes. When the newest commit on the `main` branch has passed its automatic tests (the GitHub check named `pm-tests`), it builds the app, starts it, and checks that it answers. If the check fails, it puts the previous version back by itself. A commit whose tests failed is never deployed.
 
-The app is served at `https://<your-name>.duckdns.org` with a free HTTPS certificate (Caddy gets and renews it automatically).
+The app is served at `https://portfolio.<your-tailnet>.ts.net` through **Tailscale Funnel** (free). Tailscale runs on the server, gives the app a permanent public HTTPS address with a valid certificate it renews by itself, and forwards visitors to the app. No domain, no DuckDNS and no open firewall ports are needed: Tailscale only makes outgoing connections.
 
 ## Part 1 - One-time setup
 
@@ -30,11 +30,34 @@ git clone https://github.com/saad-designs/PORTFOLIO-AGENT.git ~/pm-deploy
 
 The updater only deploys what is on the `main` branch. Make sure the pm work has been merged into `main` on GitHub before you continue.
 
-### 1.3 Create a free DuckDNS name
+### 1.3 Set up Tailscale Funnel (your public HTTPS address)
 
-1. On your computer, open https://www.duckdns.org and sign in (Google or GitHub is fine).
-2. In the "domains" box type a name you like (for example `saad-pm`) and press "add domain". Your address will be `saad-pm.duckdns.org`.
-3. At the top of the page copy the long "token". Keep it private; it is a password for your name.
+1. On your computer or phone, open https://login.tailscale.com and sign up with Google, GitHub or Microsoft (the free "Personal" plan; no card needed).
+2. On the server, install Tailscale with its official installer:
+
+```
+curl -fsSL https://tailscale.com/install.sh | sh
+```
+
+3. Connect the server to your Tailscale account. It prints a link: open it on your computer or phone, sign in and approve the device.
+
+```
+sudo tailscale up --hostname=portfolio
+```
+
+4. Publish the app on the internet. The first time, it prints a link asking you to turn on HTTPS and Funnel for your account: open it, click to enable, then run the same command again.
+
+```
+sudo tailscale funnel --bg 8080
+```
+
+5. It prints your address, `https://portfolio.<your-tailnet>.ts.net`. Write it down; that is your app's address from now on. You can always see it again with:
+
+```
+tailscale funnel status
+```
+
+Until the app is deployed (step 1.10) the address answers with an error; that is expected. The `--bg` setting is remembered, so Funnel comes back by itself after a server reboot.
 
 ### 1.4 Build the app once by hand
 
@@ -85,9 +108,6 @@ nano ~/pm-deploy/pm.env
 Paste the following, then replace every part in `<angle brackets>` (including the brackets) with your own value. Leave the single quotes around the password hash exactly as shown; they are required because the hash contains `$` characters.
 
 ```
-PM_DOMAIN=<your-name>.duckdns.org
-DUCKDNS_SUBDOMAIN=<your-name>
-DUCKDNS_TOKEN=<the token from step 1.3>
 PM_PASSWORD_HASH='<the line starting with $2b$ from step 1.5>'
 PM_SESSION_SECRET=<the openssl rand -hex 32 output>
 VAPID_PUBLIC_KEY=<the public key>
@@ -97,7 +117,7 @@ INGEST_TOKEN=<the openssl rand -hex 24 output>
 ALERT_WHATSAPP_TO=<92XXXXXXXXXX@c.us>
 ```
 
-Notes: `<your-name>` is only the part before `.duckdns.org` in `DUCKDNS_SUBDOMAIN`, and the full name in `PM_DOMAIN`. `ALERT_WHATSAPP_TO` is your own WhatsApp number in international format without `+` or spaces, followed by `@c.us` (example: `923001234567@c.us`). Save with Ctrl+O, Enter, then leave with Ctrl+X.
+Notes: `ALERT_WHATSAPP_TO` is your own WhatsApp number in international format without `+` or spaces, followed by `@c.us` (example: `923001234567@c.us`). Save with Ctrl+O, Enter, then leave with Ctrl+X.
 
 Then make the file readable only by you:
 
@@ -126,30 +146,9 @@ Restart the old app so it reads them:
 cd ~/PORTFOLIO-AGENT && docker compose up -d --force-recreate
 ```
 
-### 1.8 Open ports 80 and 443
+### 1.8 Firewall: nothing to open
 
-Two places need to allow them.
-
-In the Oracle Cloud website (in your browser):
-
-1. Sign in, open the menu, go to Networking, then Virtual Cloud Networks, and click your network.
-2. Click your subnet, then click its Security List.
-3. Click "Add Ingress Rules". Source CIDR `0.0.0.0/0`, IP Protocol TCP, Destination Port Range `80`. Save.
-4. Add one more rule the same way with Destination Port Range `443`.
-
-On the server itself:
-
-```
-sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
-```
-
-```
-sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
-```
-
-```
-sudo netfilter-persistent save
-```
+With Tailscale Funnel there are no ports to open in Oracle Cloud or on the server: Tailscale makes only outgoing connections, and the app listens on `127.0.0.1:8080`, which the internet cannot reach directly.
 
 ### 1.9 Install the automatic updater
 
@@ -186,7 +185,7 @@ You want to see a line ending in `deployed <long commit id>`. Lines you may see 
 - `docker build failed ...` - open `~/pm-deploy/build.log` to see why. The running app is untouched. After you push a fix it tries again by itself.
 - `deploy failed for ..., rolled back to ...` - the new version did not become healthy, so the old one was restored.
 
-The very first time, DuckDNS and the certificate need a minute or two. Check that everything is running (this works at any time, even before the first deploy):
+Check that everything is running (this works at any time, even before the first deploy):
 
 ```
 docker compose -p pm ps
@@ -194,7 +193,7 @@ docker compose -p pm ps
 
 ## Part 2 - First use
 
-1. On your phone, open `https://<your-name>.duckdns.org` and log in with the password from step 1.5.
+1. On your phone, open your address from step 1.3 (`https://portfolio.<your-tailnet>.ts.net`) and log in with the password from step 1.5. You do not need the Tailscale app on your phone: Funnel makes the address work from any browser, anywhere.
 2. Add it to your Home Screen. iPhone: open it in Safari, tap Share, then "Add to Home Screen", then open the app from the new icon (phone notifications on iPhone only work from the Home Screen icon). Android: Chrome menu, "Install app" or "Add to Home screen".
 3. In the app go to the settings/notifications section and turn on notifications; allow them when the phone asks.
 4. Press "Send test alert". The test alert is critical, so you should get a notification on the phone AND a WhatsApp message to yourself (WhatsApp is always tried for critical alerts, at any hour). If either does not arrive, see "Checking status" below and read the pm-api log.
@@ -228,16 +227,16 @@ App log (last 100 lines):
 docker compose -p pm logs --tail 100 pm-api
 ```
 
-HTTPS and certificate log:
+Caddy (the internal web server in front of the app) log:
 
 ```
 docker compose -p pm logs --tail 100 caddy
 ```
 
-DuckDNS updater log (each line should say OK):
+Public address and Funnel status (should list your `https://portfolio.<your-tailnet>.ts.net` address proxying to `http://127.0.0.1:8080`):
 
 ```
-docker compose -p pm logs --tail 5 duckdns
+tailscale funnel status
 ```
 
 Deploy history:
@@ -315,7 +314,8 @@ After you are happy with the new app, you can stop exposing the old app's port 8
   : > ~/pm-deploy/.failed_shas
   ```
 
-- If a change to the Caddy settings (`deploy/caddy/Caddyfile`) is invalid, the updater logs `Caddyfile invalid, keeping current Caddy` and the running HTTPS server keeps its old settings; the app update itself still goes ahead. Fix the file in a new commit.
+- If a change to the Caddy settings (`deploy/caddy/Caddyfile`) is invalid, the updater logs `Caddyfile invalid, keeping current Caddy` and the running Caddy keeps its old settings; the app update itself still goes ahead. Fix the file in a new commit.
+- If the app's address stops working but `docker compose -p pm ps` shows everything up, check Tailscale: `tailscale status` should say the server is connected and `tailscale funnel status` should list the address. If Funnel was turned off, run `sudo tailscale funnel --bg 8080` again.
 - If a new version of `pm-updater.service` or `pm-updater.timer` arrives with an update, the server does not pick it up by itself. Copy them again and reload systemd:
 
   ```
@@ -328,4 +328,4 @@ After you are happy with the new app, you can stop exposing the old app's port 8
 
 ## Recommended: a free outside uptime monitor
 
-If the whole server is down, the app cannot tell you. A free external monitor can: create a free account at https://uptimerobot.com (or a similar free service), add an "HTTP(s)" monitor for `https://<your-name>.duckdns.org/api/health` checking every 5 minutes, and turn on email (or its phone app) alerts. That page answers without logging in and only says whether the app is up.
+If the whole server is down, the app cannot tell you. A free external monitor can: create a free account at https://uptimerobot.com (or a similar free service), add an "HTTP(s)" monitor for `https://portfolio.<your-tailnet>.ts.net/api/health` checking every 5 minutes, and turn on email (or its phone app) alerts. That page answers without logging in and only says whether the app is up.

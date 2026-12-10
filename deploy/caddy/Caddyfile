@@ -1,4 +1,16 @@
-{$PM_DOMAIN} {
+# Public HTTPS is terminated by Tailscale Funnel on the host (valid *.ts.net certificate).
+# Funnel forwards to 127.0.0.1:8080, which Docker maps to this server; Caddy adds the
+# security headers and proxies to the app. Caddy itself needs no certificate.
+{
+	auto_https off
+	servers {
+		# Docker's userland proxy (the host side of 127.0.0.1:8080) connects from the
+		# pm network's gateway; trust the X-Forwarded-For that Tailscale Funnel sets.
+		trusted_proxies static 172.30.0.1/32
+	}
+}
+
+:8080 {
 	encode gzip zstd
 	header {
 		Strict-Transport-Security "max-age=31536000"
@@ -6,5 +18,9 @@
 		Referrer-Policy no-referrer
 		-Server
 	}
-	reverse_proxy pm-api:8001
+	reverse_proxy pm-api:8001 {
+		# Every request reached us over Funnel's HTTPS, so the app must treat it as HTTPS
+		# (secure cookies). Caddy itself only speaks plain HTTP inside the server.
+		header_up X-Forwarded-Proto https
+	}
 }
