@@ -165,7 +165,8 @@ def _vq(status="live"):
     t = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
     q = Quote("OGDC", D("123.45"), D("1.2"), D("0.98"), D("122.25"), D("122"), D("124"),
               D("121.5"), 1000, D("110"), D("134"), t, "psx", t)
-    tv = TvQuote("OGDC", D("123.4"), D("0.9"), 900, t, 900)
+    tv = TvQuote("OGDC", D("123.4"), D("0.9"), 900, t, 900,
+                 change_abs=D("-1.1"), open=D("124"), high=D("125"), low=D("122.5"))
     return VerifiedQuote("OGDC", status, "ok", q, tv)
 
 
@@ -179,6 +180,13 @@ async def test_quotes_roundtrip(db):
     assert (await repo.latest()) == {"OGDC": vq2}
     await repo.upsert(VerifiedQuote("SYS", "live", "ok", _vq().quote, None))
     assert (await repo.latest())["SYS"].tv is None
+
+
+def test_tv_json_without_new_fields_still_loads():
+    from pm.store.repos import _tv_from_json
+    tv = _tv_from_json({"symbol": "A", "price": "1", "change_pct": None, "volume": None,
+                        "provider_time": "2026-03-02T10:00:00+00:00", "delay_seconds": 900})
+    assert tv.change_abs is None and tv.low is None
 
 
 async def test_save_close_upserts(db):

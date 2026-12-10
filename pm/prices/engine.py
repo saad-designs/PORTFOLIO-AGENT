@@ -192,8 +192,9 @@ class PriceEngine:
                 prev_psx_newer = (
                     prev is not None and prev.quote is not None and tvq is not None
                     and prev.quote.source != "tradingview"
-                    and (prev.quote.as_of or prev.quote.received_at)
-                    > now - timedelta(seconds=tvq.delay_seconds)
+                    and now - timedelta(seconds=tvq.delay_seconds)
+                    < (prev.quote.as_of or prev.quote.received_at)
+                    <= now + timedelta(seconds=60)  # a future-dated PSX time is not "newer"
                 )
                 if tvq is not None and not prev_psx_newer:
                     result[s] = classify_tv_fallback(s, tvq, msg, now, session)
@@ -215,7 +216,9 @@ class PriceEngine:
             if self._psx_retry_at is None or now >= self._psx_retry_at:
                 self._psx_last_error = next(iter(errors.values()))
                 self._psx_retry_at = now + PSX_RETRY
-        elif len(errors) < len(symbols):
+        else:
+            # PSX answered for some symbols, or TradingView no longer covers everything:
+            # ask PSX again on the next cycle.
             self._psx_retry_at = None
         if fallback:
             extra = f"PSX unavailable for {len(fallback)} symbols; priced from TradingView"

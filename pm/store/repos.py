@@ -72,6 +72,9 @@ _QUOTE_COLS = ("price", "change", "change_pct", "ldcp", "open", "high", "low", "
                "circuit_low", "circuit_high", "as_of", "source", "received_at")
 
 
+_TV_EXTRA = ("change_abs", "open", "high", "low")
+
+
 def _tv_to_json(tv: TvQuote | None) -> dict | None:
     if tv is None:
         return None
@@ -82,6 +85,7 @@ def _tv_to_json(tv: TvQuote | None) -> dict | None:
         "volume": tv.volume,
         "provider_time": tv.provider_time.isoformat(),
         "delay_seconds": tv.delay_seconds,
+        **{k: None if getattr(tv, k) is None else str(getattr(tv, k)) for k in _TV_EXTRA},
     }
 
 
@@ -95,6 +99,8 @@ def _tv_from_json(d: dict | None) -> TvQuote | None:
         volume=d["volume"],
         provider_time=datetime.fromisoformat(d["provider_time"]),
         delay_seconds=d["delay_seconds"],
+        # rows written before these fields existed simply lack them
+        **{k: None if d.get(k) is None else Decimal(d[k]) for k in _TV_EXTRA},
     )
 
 

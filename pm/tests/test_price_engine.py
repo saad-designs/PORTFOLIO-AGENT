@@ -431,6 +431,8 @@ async def test_psx_blocked_after_close_shows_tradingview_closing_price():
     h.tv = {s: tvq(s, CLOSED) for s in ("AAA", "BBB")}
     latest = await h.engine.cycle()
     assert latest["AAA"].status == "closed"
+    assert latest["AAA"].quote.price == Decimal("576.77")
+    assert latest["AAA"].quote.ldcp == Decimal("579.48")
     assert "closing price of 08 Dec from TradingView" in latest["AAA"].reason
     assert latest["AAA"].quote.as_of.date() == CLOSED.date()  # today's close: EOD can save it
     assert h.engine.health()["state"] == "ok"
@@ -478,6 +480,39 @@ async def test_blocked_psx_is_retried_every_10_minutes_not_every_cycle():
     h.clock.now = OPEN + timedelta(minutes=10, seconds=20)
     await h.engine.cycle()
     assert len(calls) == 3  # back to every cycle
+
+
+async def test_psx_retry_window_clears_when_tradingview_stops_covering():
+    h = Harness()
+    calls = []
+    orig = h.engine._fetch_psx
+
+    async def counting(symbols):
+        calls.append(h.clock.now)
+        return await orig(symbols)
+
+    h.engine._fetch_psx = counting
+    h.psx_error = QuoteParseError("462")
+    h.tv = {s: tvq(s, OPEN) for s in ("AAA", "BBB")}
+    await h.engine.cycle()
+    h.clock.now = OPEN + timedelta(minutes=1)
+    h.tv = {"AAA": tvq("AAA", OPEN)}  # TradingView lost BBB: PSX must be asked next cycle
+    await h.engine.cycle()
+    assert len(calls) == 1
+    h.clock.now = OPEN + timedelta(minutes=1, seconds=20)
+    h.psx_error = None
+    latest = await h.engine.cycle()
+    assert len(calls) == 2 and latest["BBB"].status == "live"
+
+
+async def test_future_dated_psx_quote_does_not_block_tradingview():
+    h = Harness(age_s=-600)  # PSX clock 10 min ahead
+    await h.engine.cycle()
+    h.clock.now = OPEN + timedelta(seconds=20)
+    h.psx_errors_for = {"BBB"}
+    h.tv = {"BBB": tvq("BBB", OPEN)}
+    latest = await h.engine.cycle()
+    assert latest["BBB"].quote.source == "tradingview"
 
 
 async def test_psx_and_tradingview_both_down_still_alerts():
