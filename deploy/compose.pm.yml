@@ -1,6 +1,8 @@
 # Project name: pm   (always run with: docker compose -p pm -f deploy/compose.pm.yml ...)
-# Always pass: --env-file <pm.env>   (source for PM_DOMAIN / DUCKDNS_* interpolation)
+# Always pass: --env-file <pm.env>
 # Required in the shell: PM_TAG (the image tag to run, normally a git SHA).
+# Public HTTPS comes from Tailscale Funnel on the host (`tailscale funnel --bg 8080`), which
+# forwards to 127.0.0.1:8080. Nothing here is published on a public interface.
 # Optional: PM_OLD_ENV (old app .env path), PM_ENV (pm.env path).
 
 # Every service: Docker's json-file logs, rotated at 10 MB, 5 files kept (50 MB max each).
@@ -27,11 +29,9 @@ services:
 
   caddy:
     image: caddy:2.8.4
-    environment:
-      PM_DOMAIN: ${PM_DOMAIN:?set PM_DOMAIN in pm.env}
     ports:
-      - "80:80"
-      - "443:443"
+      # Loopback only: reachable from the host (Tailscale Funnel), never from the internet directly.
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./caddy:/etc/caddy:ro
       - caddy-data:/data
@@ -39,25 +39,6 @@ services:
     networks:
       pm:
         ipv4_address: 172.30.0.10
-    restart: unless-stopped
-    logging: *logging
-
-  duckdns:
-    image: curlimages/curl:8.11.1
-    environment:
-      DUCKDNS_SUBDOMAIN: ${DUCKDNS_SUBDOMAIN:?set DUCKDNS_SUBDOMAIN in pm.env}
-      DUCKDNS_TOKEN: ${DUCKDNS_TOKEN:?set DUCKDNS_TOKEN in pm.env}
-    entrypoint: ["/bin/sh", "-c"]
-    # Prints only OK or KO, never the URL or the token. $$ is compose escaping for a literal $.
-    command:
-      - |
-        while true; do
-          r=$$(curl -s --max-time 20 "https://www.duckdns.org/update?domains=$${DUCKDNS_SUBDOMAIN}&token=$${DUCKDNS_TOKEN}&ip=" || true)
-          case "$$r" in OK*) echo "$$(date -u +%FT%TZ) duckdns OK" ;; *) echo "$$(date -u +%FT%TZ) duckdns KO" ;; esac
-          sleep 300
-        done
-    networks:
-      - pm
     restart: unless-stopped
     logging: *logging
 
@@ -71,5 +52,7 @@ networks:
     ipam:
       config:
         - subnet: 172.30.0.0/24
+          # Fixed gateway: Caddy trusts forwarded headers only from it (see deploy/caddy/Caddyfile).
+          gateway: 172.30.0.1
   portfolio-agent_default:
     external: true

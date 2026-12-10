@@ -74,14 +74,16 @@ prune_images() {
 
 # Apply a changed Caddy config when deploy/caddy differs between two commits (the bind mount is a
 # directory, so the checkout is visible inside the container, but Caddy only reads it on start or
-# reload). The new file is validated first in a throwaway container: an invalid Caddyfile is never
-# loaded, the running Caddy keeps serving its current config, and the pm-api deploy still counts.
-# A graceful reload is preferred; a recreate is the fallback if the reload fails.
+# reload). The new file is validated first in a standalone throwaway container (plain `docker run`,
+# not `compose run`, which would try to take the running Caddy's fixed IP and always fail): an
+# invalid Caddyfile is never loaded, the running Caddy keeps serving its current config, and the
+# pm-api deploy still counts. A graceful reload is preferred; a recreate is the fallback.
 caddy_refresh() {
   if git diff --quiet "$1" "$2" -- deploy/caddy 2>/dev/null; then
     return 0
   fi
-  if ! dc run --rm --no-deps caddy caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile \
+  if ! docker run --rm -v "$DIR/deploy/caddy:/etc/caddy:ro" caddy:2.8.4 \
+      caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile \
       >> "$DIR/build.log" 2>&1; then
     log "Caddyfile invalid, keeping current Caddy (see build.log)"
     return 0
