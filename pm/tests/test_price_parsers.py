@@ -153,7 +153,26 @@ async def test_fetch_scan_posts_body_and_parses():
     assert out["SYS"].price == Decimal("116.99")
     body = json.loads(route.calls[0].request.content)
     assert body["symbols"]["tickers"] == ["PSX:SYS", "PSX:OGDC"]
-    assert body["columns"] == ["close", "change", "change_abs", "volume", "update_mode", "time"]
+    assert body["columns"] == ["close", "change", "change_abs", "volume", "update_mode", "time",
+                               "open", "high", "low"]
+
+
+def test_parse_scan_reads_change_abs_and_day_range():
+    # Real shape from the TradingView scanner (FFC, 10 Dec 2026, after the close).
+    payload = {"data": [{"s": "PSX:FFC", "d": [576.77, -0.4676, -2.71, 319861,
+                                               "delayed_streaming_900", 1796877000,
+                                               579.48, 580.48, 575.3]}]}
+    q = parse_scan(payload)["FFC"]
+    assert q.price == Decimal("576.77") and q.change_abs == Decimal("-2.71")
+    assert (q.open, q.high, q.low) == (Decimal("579.48"), Decimal("580.48"), Decimal("575.3"))
+    assert q.delay_seconds == 900
+
+
+def test_parse_scan_old_six_column_rows_still_parse():
+    payload = {"data": [{"s": "PSX:FFC", "d": [576.77, -0.4676, -2.71, 1, "delayed_streaming_900",
+                                               1796877000]}]}
+    q = parse_scan(payload)["FFC"]
+    assert q.change_abs == Decimal("-2.71") and q.open is None and q.high is None
 
 
 @respx.mock

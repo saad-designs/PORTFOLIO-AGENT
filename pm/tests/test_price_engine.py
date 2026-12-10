@@ -401,6 +401,105 @@ async def test_recent_quote_on_fetch_failure_is_never_live():
     assert latest["BBB"].quote is not None
 
 
+def tvq(symbol, now, price="576.77", change_abs="-2.71", delay=900, bar_day_offset=0):
+    bar = (now - timedelta(days=bar_day_offset)).replace(hour=9, minute=30, second=0, microsecond=0)
+    return TvQuote(symbol, Decimal(price), Decimal("-0.47"), 1000, bar, delay,
+                   change_abs=Decimal(change_abs), open=Decimal("579"), high=Decimal("580"),
+                   low=Decimal("575"))
+
+
+async def test_psx_blocked_open_session_uses_tradingview_as_delayed():
+    """PSX's site answers 462 'Forbidden Region' from the server: TradingView prices everything."""
+    h = Harness()
+    h.psx_error = QuoteParseError("Client error '462 '")
+    h.tv = {s: tvq(s, OPEN) for s in ("AAA", "BBB")}
+    latest = await h.engine.cycle()
+    a = latest["AAA"]
+    assert a.status == "delayed"
+    assert a.quote.price == Decimal("576.77") and a.quote.source == "tradingview"
+    assert a.quote.ldcp == Decimal("579.48")  # 576.77 - (-2.71): day P&L works
+    assert "TradingView price, 15 min delayed" in a.reason and "462" in a.reason
+    assert h.failures == [] and h.finished == []  # priced, so no "source down" alert
+    health = h.engine.health()
+    assert health["source_down"] is False and health["state"] == "ok"
+    assert health["tradingview_fallback"] == 2 and health["psx_errors"] == 2
+
+
+async def test_psx_blocked_after_close_shows_tradingview_closing_price():
+    h = Harness(now=CLOSED)
+    h.psx_error = QuoteParseError("462")
+    h.tv = {s: tvq(s, CLOSED) for s in ("AAA", "BBB")}
+    latest = await h.engine.cycle()
+    assert latest["AAA"].status == "closed"
+    assert "closing price of 08 Dec from TradingView" in latest["AAA"].reason
+    assert latest["AAA"].quote.as_of.date() == CLOSED.date()  # today's close: EOD can save it
+    assert h.engine.health()["state"] == "ok"
+
+
+async def test_tradingview_bar_from_earlier_session_keeps_its_date():
+    h = Harness(now=CLOSED)
+    h.psx_error = QuoteParseError("462")
+    h.tv = {s: tvq(s, CLOSED, bar_day_offset=1) for s in ("AAA", "BBB")}
+    latest = await h.engine.cycle()
+    assert latest["AAA"].status == "closed"
+    assert latest["AAA"].quote.as_of.astimezone(PKT).date() == (CLOSED - timedelta(days=1)).date()
+
+
+async def test_tradingview_without_todays_bar_is_stale_during_session():
+    h = Harness()
+    h.psx_error = QuoteParseError("462")
+    h.tv = {"AAA": tvq("AAA", OPEN, bar_day_offset=1), "BBB": tvq("BBB", OPEN)}
+    latest = await h.engine.cycle()
+    assert latest["AAA"].status == "stale" and "no trade today" in latest["AAA"].reason
+    assert latest["BBB"].status == "delayed"
+
+
+async def test_blocked_psx_is_retried_every_10_minutes_not_every_cycle():
+    h = Harness()
+    calls = []
+    orig = h.engine._fetch_psx
+
+    async def counting(symbols):
+        calls.append(h.clock.now)
+        return await orig(symbols)
+
+    h.engine._fetch_psx = counting
+    h.psx_error = QuoteParseError("462")
+    h.tv = {s: tvq(s, OPEN) for s in ("AAA", "BBB")}
+    await h.engine.cycle()
+    h.clock.now = OPEN + timedelta(minutes=5)
+    latest = await h.engine.cycle()
+    assert len(calls) == 1  # skipped
+    assert latest["AAA"].status == "delayed" and "not retried until" in latest["AAA"].reason
+    h.clock.now = OPEN + timedelta(minutes=10)
+    h.psx_error = None  # PSX reachable again
+    latest = await h.engine.cycle()
+    assert len(calls) == 2 and latest["AAA"].status == "live"
+    h.clock.now = OPEN + timedelta(minutes=10, seconds=20)
+    await h.engine.cycle()
+    assert len(calls) == 3  # back to every cycle
+
+
+async def test_psx_and_tradingview_both_down_still_alerts():
+    h = Harness()
+    h.psx_error = QuoteParseError("462")
+    h.tv_error = RuntimeError("tv down")
+    latest = await h.engine.cycle()
+    assert all(v.status == "unavailable" for v in latest.values())
+    assert len(h.failures) == 1 and h.engine.health()["state"] == "down"
+
+
+async def test_fresher_psx_quote_beats_delayed_tradingview():
+    h = Harness()
+    await h.engine.cycle()  # live PSX at 10:59:55
+    h.clock.now = OPEN + timedelta(minutes=2)
+    h.psx_errors_for = {"BBB"}
+    h.tv = {"BBB": tvq("BBB", OPEN)}  # 15 min delayed: older than the last PSX quote
+    latest = await h.engine.cycle()
+    assert latest["BBB"].quote.source == "psx"
+    assert latest["BBB"].reason.startswith("PSX fetch failed")
+
+
 async def test_failed_symbol_without_previous_quote_is_unavailable():
     h = Harness()
     h.psx_errors_for = {"BBB"}
