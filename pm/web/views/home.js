@@ -34,17 +34,20 @@ function change(p) {
     const base = sub(t.market_value, t.day_pnl);
     const pc = base ? pctOf(t.day_pnl, base) : null;
     const s = tone(t.day_pnl);
-    return { sign: s, html: `<span class="pill ${s}"><span class="amt">${esc(money(t.day_pnl, { sign: true }))}</span>${pc ? ` · ${esc(pct(pc))}` : ""}</span>
+    return { sign: s, html: `<span class="pill ${s}"><span class="amt">${esc(money(t.day_pnl, { sign: true }))}</span>${pc !== null ? ` · ${esc(pct(pc))}` : ""}</span>
       <span class="when">${p.session_state === "open" ? "today" : "last session"}${todayPartial(p)}</span>` };
   }
+  // all time = still-held gains + gains already banked from sales (% of what's invested now)
+  const total = sum([t.unrealized, t.realized_pnl ?? "0"]);
   const invested = sub(t.market_value, t.unrealized);
-  const pc = invested ? pctOf(t.unrealized, invested) : null;
-  const s = tone(t.unrealized);
-  return { sign: s, html: `<span class="pill ${s}"><span class="amt">${esc(money(t.unrealized, { sign: true }))}</span>${pc ? ` · ${esc(pct(pc))}` : ""}</span>
-    <span class="when">unrealized, all time${t.partial ? " (priced holdings only)" : ""}</span>` };
+  const pc = invested && total !== null ? pctOf(total, invested) : null;
+  const s = tone(total);
+  return { sign: s, html: `<span class="pill ${s}"><span class="amt">${esc(money(total, { sign: true }) || "")}</span>${pc !== null ? ` · ${esc(pct(pc))}` : ""}</span>
+    <span class="when">all time: held + sold${t.partial ? " (priced holdings only)" : ""}</span>` };
 }
 
 function chart(sign, draw) {
+  if (extras.historyErr) return `<div class="spark-empty">Chart unavailable: ${esc(extras.historyErr)}</div>`;
   const pts = (extras.history || []).filter((x) => x.net_worth);
   if (pts.length >= 2) {
     const first = pts[0].date, lastPt = pts[pts.length - 1].date;
@@ -120,7 +123,8 @@ function movers(p) {
 function automations() {
   const jobs = extras.jobs;
   let body;
-  if (jobs === null) body = `<div class="sk" style="height:96px"></div>`;
+  if (extras.jobsErr) body = `<p class="err small">Couldn't load automations: ${esc(extras.jobsErr)}</p>`;
+  else if (jobs === null) body = `<div class="sk" style="height:96px"></div>`;
   else if (!jobs.length) body = `<p class="muted small">No automations registered.</p>`;
   else {
     body = `<ul class="rows">${jobs.map((j) => {
@@ -139,7 +143,8 @@ function automations() {
 function agentTile() {
   const m = extras.insight;
   let body;
-  if (m === undefined) body = `<div class="sk" style="height:60px"></div>`;
+  if (extras.chatErr) body = `<p class="err small">Couldn't load the agent's messages: ${esc(extras.chatErr)}</p>`;
+  else if (m === undefined) body = `<div class="sk" style="height:60px"></div>`;
   else if (!m) body = `<p class="muted small">Ask about today's moves, what to trim, or any stock you hold.</p>`;
   else body = `<p class="insight">${esc(m.content)}</p><p class="meta" style="margin:8px 0 0">${m.created_at ? relTime(m.created_at) : ""}</p>`;
   return `<section class="tile span2 rise" style="--i:5">
@@ -159,16 +164,21 @@ export function mount(el) {
   let snap = snapshot();
 
   async function loadExtras() {
+    // a failed request is shown as "couldn't load", never as an empty (healthy-looking) tile
+    const fail = (e) => ({ err: e.status === 401 ? null : e.message || "unavailable" });
     const [hist, jobs, chat] = await Promise.all([
-      api("/api/history/networth").catch(() => ({ points: [] })),
-      api("/api/jobs").catch(() => ({ jobs: [] })),
-      api("/api/chat").catch(() => ({ messages: [] })),
+      api("/api/history/networth").catch(fail),
+      api("/api/jobs").catch(fail),
+      api("/api/chat").catch(fail),
     ]);
     if (!alive) return;
     extras = {
       history: hist.points || [],
+      historyErr: hist.err || hist.error || null,
       jobs: jobs.jobs || [],
+      jobsErr: jobs.err || (jobs.data_status && jobs.data_status !== "ok" ? jobs.data_error || jobs.data_status : null),
       insight: [...(chat.messages || [])].reverse().find((m) => m.role === "assistant") || null,
+      chatErr: chat.err || null,
     };
     render();
   }

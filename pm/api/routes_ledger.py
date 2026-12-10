@@ -1,6 +1,7 @@
 """Ledger, opening balance (with a read-only draft from the old app) and reconciliation."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import replace
 from datetime import date
@@ -32,6 +33,7 @@ _CASH_SQL = (
     "when tx_type = 'FEE_ADJUSTMENT' then amount else 0 end),0) from public.capital_ledger"
 )
 _READ_ONLY = "set transaction read only"
+_WRITE_LOCK = asyncio.Lock()
 
 
 class EntryIn(BaseModel):
@@ -104,8 +106,11 @@ async def add_entry(body: EntryIn, deps: AppDeps = Depends(get_deps)):
     symbol = normalize_symbol(body.symbol) if body.symbol else None
     entry = LedgerEntry(None, body.entry_type, body.trade_date, symbol, body.quantity,
                         body.price, body.fees, body.amount, body.tax_withheld, body.note)
-    await _validate_append(deps, [entry])
-    saved = await deps.repos.ledger.add(entry)
+    # one writer at a time (single app process): validate + insert can't interleave, so two
+    # quick sells of the same shares can't both pass the "enough shares" check
+    async with _WRITE_LOCK:
+        await _validate_append(deps, [entry])
+        saved = await deps.repos.ledger.add(entry)
     return respond(saved, status_code=201)
 
 

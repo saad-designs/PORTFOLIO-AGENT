@@ -178,7 +178,7 @@ def build_deps(settings: Settings, handle: DbHandle, http: httpx.AsyncClient) ->
         EodCloseDeps(held_symbols=make_held_symbols(repos, last_known, now_pkt),
                      latest_quotes=lambda: engine.latest,
                      save_close=repos.quotes.save_close,
-                     save_snapshot=make_networth_snapshot(repos, lambda: engine.latest)),
+                     save_snapshot=make_networth_snapshot(repos)),
         BackupDeps(database_url=settings.database_url, backup_dir=Path(settings.backup_dir)),
     )
     return AppDeps(

@@ -148,6 +148,7 @@ export function banners(p, netErrNow, fetchedAt) {
   return out;
 }
 
+export const has = (v) => v !== null && v !== undefined; // 0 is a real value, not "missing"
 const plainPct = (v) => { const s = pct(v); return s === null ? null : s.replace(/^\+/, ""); };
 
 // ---------------------------------------------------------------- holdings screen
@@ -180,8 +181,8 @@ function holdingCard(h, i) {
   const excluded = h.status === "suspect" || h.status === "unavailable";
   const why = excluded ? h.status : "n/a";
   const pl = h.unrealized === null ? "" :
-    `<span class="c ${tone(h.unrealized)}"><span class="amt">${esc(money(h.unrealized, { sign: true }) || "")}</span>${h.unrealized_pct !== null ? ` · ${esc(pct(h.unrealized_pct))}` : ""}</span>`;
-  const todayPct = h.day_change_pct !== null && h.day_change_pct !== undefined ? pct(h.day_change_pct) : null;
+    `<span class="c ${tone(h.unrealized)}"><span class="amt">${esc(money(h.unrealized, { sign: true }) || "")}</span>${has(h.unrealized_pct) ? ` · ${esc(pct(h.unrealized_pct))}` : ""}</span>`;
+  const todayPct = has(h.day_change_pct) ? pct(h.day_change_pct) : null;
   return `<li class="rise" style="--i:${i}"><button class="hcard" data-sym="${esc(h.symbol)}" aria-label="${esc(h.symbol)} details">
     <div class="hc-top">
       <div class="hc-id"><b>${esc(h.symbol)}</b><span class="name">${esc(h.name || "")}</span></div>
@@ -190,8 +191,8 @@ function holdingCard(h, i) {
     <div class="hc-meta">${h.sector ? `<span class="sector">${esc(h.sector)}</span>` : ""}${chip(h)}</div>
     <div class="hc-stats">
       <span>Curr<b class="${flashClass(h).trim()}">${valueOrNa(h.price, (v) => number(v, 2), why)}</b></span>
-      <span>Avg<b>${valueOrNa(h.avg_cost, (v) => number(v, 2), "unreadable value")}</b></span>
-      <span>Qty<b>${valueOrNa(h.shares, qty, "unreadable value")}</b></span>
+      <span>Avg<b class="amt">${valueOrNa(h.avg_cost, (v) => number(v, 2), "unreadable value")}</b></span>
+      <span>Qty<b class="amt">${valueOrNa(h.shares, qty, "unreadable value")}</b></span>
       <span>Today<b class="${tone(h.day_change_pct)}">${todayPct ? esc(todayPct) : na(excluded ? why : "no prior close")}</b></span>
     </div>
   </button></li>`;
@@ -265,16 +266,16 @@ export function openHolding(symbol) {
     ${h.name ? `<p class="muted" style="margin-top:-6px">${esc(h.name)}${h.sector ? ` · ${esc(h.sector)}` : ""}</p>` : ""}
     <div class="between" style="margin-top:14px">
       <div><div class="hero-num" style="font-size:2rem;margin:0">${valueOrNa(h.price, (v) => number(v, 2), why)}</div>
-      <div class="${tone(h.day_change_pct)}" style="font-weight:650">${h.day_change_pct ? `${esc(pct(h.day_change_pct))} today` : ""}</div></div>
+      <div class="${tone(h.day_change_pct)}" style="font-weight:650">${has(h.day_change_pct) ? `${esc(pct(h.day_change_pct))} today` : ""}</div></div>
       ${chip(h)}
     </div>
     <div class="note ${noteTone}">${esc(reason.join(" "))}</div>
     <div class="kv">
-      <div>Shares<b>${valueOrNa(h.shares, qty, "unreadable value")}</b></div>
-      <div>Avg cost<b>${valueOrNa(h.avg_cost, (v) => money(v), "unreadable value")}</b></div>
+      <div>Shares<b class="amt">${valueOrNa(h.shares, qty, "unreadable value")}</b></div>
+      <div>Avg cost<b class="amt">${valueOrNa(h.avg_cost, (v) => money(v), "unreadable value")}</b></div>
       <div>Invested<b class="amt">${valueOrNa(h.invested, (v) => money(v), "unreadable value")}</b></div>
       <div>Value<b class="amt">${valueOrNa(h.market_value, (v) => money(v), why)}</b></div>
-      <div>P&amp;L<b class="amt">${valueOrNa(h.unrealized, (v) => money(v, { sign: true }), why, true)}${h.unrealized_pct ? ` <small class="${tone(h.unrealized_pct)}">${esc(pct(h.unrealized_pct))}</small>` : ""}</b></div>
+      <div>P&amp;L<b class="amt">${valueOrNa(h.unrealized, (v) => money(v, { sign: true }), why, true)}${has(h.unrealized_pct) ? ` <small class="${tone(h.unrealized_pct)}">${esc(pct(h.unrealized_pct))}</small>` : ""}</b></div>
       <div>Today<b class="amt">${valueOrNa(h.day_change, (v) => money(v, { sign: true }), excluded ? why : "no prior close", true)}</b></div>
       <div>Weight<b>${valueOrNa(h.weight_pct, plainPct, why)}</b></div>
     </div>
@@ -307,8 +308,8 @@ export function openHolding(symbol) {
         const box = b.querySelector("#h-trades");
         box.classList.remove("muted", "small");
         box.innerHTML = rows.length ? `<ul class="rows">${rows.map((e) => `<li><div class="grow">
-            <div class="title">${esc(e.entry_type.replace("_", " ").toLowerCase().replace(/^./, (c) => c.toUpperCase()))}${e.quantity ? ` · ${esc(qty(e.quantity))} sh` : ""}</div>
-            <div class="meta">${esc(e.trade_date)}${e.price ? ` · @ ${esc(money(e.price))}` : ""}</div></div>
+            <div class="title">${esc(e.entry_type.replace("_", " ").toLowerCase().replace(/^./, (c) => c.toUpperCase()))}${e.quantity ? ` · <span class="amt">${esc(qty(e.quantity))}</span> sh` : ""}</div>
+            <div class="meta">${esc(e.trade_date)}${e.price ? ` · @ <span class="amt">${esc(money(e.price))}</span>` : ""}</div></div>
             <b class="amt">${e.amount ? esc(money(e.amount)) : ""}</b></li>`).join("")}</ul>` : `<p class="muted small">No trades recorded.</p>`;
       }).catch((e) => { if (alive && e.status !== 401) b.querySelector("#h-trades").textContent = `Could not load trades: ${e.message}`; });
       api("/api/alert-rules").then((d) => {

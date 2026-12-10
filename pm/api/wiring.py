@@ -40,16 +40,16 @@ class LastKnown:
         self.entries_at = at
 
 
-def make_networth_snapshot(repos: Repos, latest_quotes: Callable[[], dict]
-                           ) -> Callable[[object], Awaitable[str]]:
-    """End-of-day net-worth point for the chart. Skipped (not guessed) when a price is missing."""
+def make_networth_snapshot(repos: Repos) -> Callable[[object, dict], Awaitable[str]]:
+    """End-of-day net-worth point for the chart. Skipped (not guessed) when a price is missing.
+    Valued with the quote map the EOD job already date-checked."""
     from pm.portfolio.valuation import value_portfolio
 
-    async def save(day) -> str:
+    async def save(day, quotes) -> str:
         if repos.history is None:
             return "net-worth history not configured"
         state = compute_ledger(await repos.ledger.list_entries())
-        totals = value_portfolio(state, latest_quotes())["totals"]
+        totals = value_portfolio(state, quotes)["totals"]
         if totals["partial"] or totals["net_worth"] is None:
             return "net-worth snapshot skipped (some prices missing)"
         invested = sum((p.invested for p in state.positions.values() if p.shares > 0),

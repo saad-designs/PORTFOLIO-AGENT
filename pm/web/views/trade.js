@@ -67,6 +67,9 @@ export function openTrade({ symbol = "", type = "BUY" } = {}) {
       const complete = (o) => FIELDS_BY_TYPE[current].every((k) => OPTIONAL.has(k) || (o[k] !== undefined && o[k] !== ""));
 
       function schedule() {
+        // any edit invalidates the shown and in-flight preview at once
+        seq += 1;
+        preview.hidden = true;
         clearTimeout(timer);
         timer = setTimeout(runPreview, 350);
       }
@@ -74,7 +77,7 @@ export function openTrade({ symbol = "", type = "BUY" } = {}) {
       async function runPreview() {
         const o = body();
         if (!complete(o) || !o.trade_date) { preview.hidden = true; return; }
-        const mine = ++seq;
+        const mine = seq;
         try {
           const r = await api("/api/ledger/preview", { method: "POST", body: o });
           if (!alive || mine !== seq) return;
@@ -82,11 +85,11 @@ export function openTrade({ symbol = "", type = "BUY" } = {}) {
           if (r.symbol) {
             const a = r.after, was = r.before;
             lines.push(a && a.shares !== "0" && !/^0(\.0+)?$/.test(a.shares)
-              ? `After this: <b>${esc(qty(a.shares))} ${esc(r.symbol)}</b> at avg <b>${esc(money(a.avg_cost))}</b>`
+              ? `After this: <b class="amt">${esc(qty(a.shares))}</b> <b>${esc(r.symbol)}</b> at avg <b class="amt">${esc(money(a.avg_cost))}</b>`
               : `After this: no ${esc(r.symbol)} shares left`);
-            if (was) lines.push(`Now: ${esc(qty(was.shares))} at avg ${esc(money(was.avg_cost))}`);
+            if (was) lines.push(`Now: <span class="amt">${esc(qty(was.shares))}</span> at avg <span class="amt">${esc(money(was.avg_cost))}</span>`);
           }
-          lines.push(`Cash: ${esc(money(r.cash_before))} → <b>${esc(money(r.cash_after))}</b>`);
+          lines.push(`Cash: <span class="amt">${esc(money(r.cash_before))}</span> → <b class="amt">${esc(money(r.cash_after))}</b>`);
           preview.className = "note";
           preview.innerHTML = lines.join("<br>");
           preview.hidden = false;
@@ -124,7 +127,12 @@ export function openTrade({ symbol = "", type = "BUY" } = {}) {
           close();
           refresh();
         } catch (e) {
-          if (e.status !== 401) { err.textContent = e.message; err.hidden = false; }
+          if (e.status === 0) {
+            // the request may have reached the server: never invite a blind retry
+            err.textContent = "No answer from the server, so the save may or may not have gone through. Check Holdings (or More › Ledger) before saving again.";
+            err.hidden = false;
+            refresh();
+          } else if (e.status !== 401) { err.textContent = e.message; err.hidden = false; }
         } finally { btn.disabled = false; }
       });
 

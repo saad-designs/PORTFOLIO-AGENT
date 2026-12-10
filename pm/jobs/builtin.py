@@ -26,7 +26,7 @@ class EodCloseDeps:
     save_close: Callable[[str, date, Decimal], Awaitable[None]]
     clock: Callable[[], datetime] = now_pkt
     # Saves the day's net-worth snapshot; returns a short note for the run summary.
-    save_snapshot: Callable[[date], Awaitable[str]] | None = None
+    save_snapshot: Callable[[date, dict[str, VerifiedQuote]], Awaitable[str]] | None = None
 
 
 def _any_dated(quotes: dict[str, VerifiedQuote], symbols: list[str], day: date) -> bool:
@@ -62,11 +62,14 @@ def eod_close_job(deps: EodCloseDeps):
         if missing:
             summary += "; missing: " + ", ".join(missing)
             ctx.log(summary)
+        snapshot_failed = False
         if deps.save_snapshot is not None and held and not missing:
             try:
-                note = await deps.save_snapshot(today)
-            except Exception as e:  # noqa: BLE001 - the closes are saved; the chart point is extra
-                note = f"net-worth snapshot failed ({type(e).__name__}: {e})"
+                # value with the exact quote map checked above, not a newer one
+                note = await deps.save_snapshot(today, quotes)
+            except Exception as e:  # noqa: BLE001 - the closes are saved; flag the gap as partial
+                note = f"net-worth snapshot failed ({type(e).__name__}: {e}); re-run to fill it"
+                snapshot_failed = True
             ctx.log(note)
             summary += f"; {note}"
         if not held:
@@ -77,6 +80,8 @@ def eod_close_job(deps: EodCloseDeps):
             return JobResult("skipped", f"possible unlisted holiday: no quote dated {today} "
                                         f"and the {today.year} PSX calendar is incomplete")
         status = "success" if not missing else ("partial" if saved else "failed")
+        if status == "success" and snapshot_failed:
+            status = "partial"
         return JobResult(status, summary, saved)
 
     return run

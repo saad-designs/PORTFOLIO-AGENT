@@ -48,11 +48,15 @@ export function mount(el) {
   let jobs = [];
   let runs = [];
   let loadErr = "";
+  let missingRuns = [];
+  let gen = 0;
 
   function render() {
-    const failed24 = runs.filter((r) => TONE[r.status] === "bad" && Date.now() - parseTime(r.started_at) < 86400000);
-    const latestBad = jobs.filter((j) => j.latest && TONE[j.latest.status] === "bad");
+    const problem = (s) => ["bad", "warn"].includes(TONE[s]) && s !== "running"; // partial counts
+    const failed24 = runs.filter((r) => problem(r.status) && Date.now() - parseTime(r.started_at) < 86400000);
+    const latestBad = jobs.filter((j) => j.latest && problem(j.latest.status));
     const healthy = !latestBad.length;
+    const anyFailed = latestBad.some((j) => TONE[j.latest.status] === "bad");
     const shown = filter === "problems" ? runs.filter((r) => ["bad", "warn"].includes(TONE[r.status])) : runs;
     const groups = [];
     for (const r of shown.slice(0, 60)) {
@@ -62,9 +66,10 @@ export function mount(el) {
     }
     el.innerHTML = `<div class="page-head"><div><h1>Activity</h1><p class="sub">What your automations did, and when.</p></div></div>
       ${loadErr ? `<div class="banner bad" role="alert">${esc(loadErr)}</div>` : ""}
-      ${jobs.length ? `<div class="health-line">${stIcon(healthy ? "success" : "failed")}<div>
-        <b>${healthy ? "All automations healthy" : `${latestBad.map((j) => j.title).join(", ")} failed last time`}</b>
-        <span class="muted small">${failed24.length ? `${failed24.length} failed run(s) in the last 24 h` : "No failures in the last 24 h"}</span></div></div>` : ""}
+      ${jobs.length ? `<div class="health-line">${stIcon(healthy ? "success" : anyFailed ? "failed" : "partial")}<div>
+        <b>${healthy ? "All automations healthy" : latestBad.map((j) => `${j.title} ${j.latest.status === "partial" ? "only partly worked" : "failed"}`).join(", ") + " last time"}</b>
+        <span class="muted small">${failed24.length ? `${failed24.length} failed or partial run(s) in the last 24 h` : "No problems in the last 24 h"}</span></div></div>` : ""}
+      ${missingRuns.length ? `<div class="banner warn">Couldn't load the run history of ${esc(missingRuns.join(", "))}.</div>` : ""}
       <section class="card"><h2>Automations</h2><ul class="rows">${jobs.map(jobRow).join("") || '<li class="muted">Loading…</li>'}</ul></section>
       <div class="between" style="margin:18px 0 0"><h2 style="margin:0">Recent runs</h2>${seg("filter", [["all", "All"], ["problems", "Problems"]], filter, "Filter runs")}</div>
       ${groups.length ? groups.map(([d, rs]) => `<p class="day-lbl">${esc(d)}</p><div class="feed"><ul class="rows">${rs.map(runRow).join("")}</ul></div>`).join("")
@@ -73,17 +78,21 @@ export function mount(el) {
   }
 
   async function load() {
+    const mine = ++gen; // an older, slower load must not overwrite a newer one
     try {
       const d = await api("/api/jobs");
-      if (!alive) return;
-      jobs = d.jobs || [];
-      loadErr = d.data_status && d.data_status !== "ok" ? `Job history unavailable: ${d.data_error || ""}` : "";
-      const lists = await Promise.all(jobs.map((j) => api(`/api/jobs/${encodeURIComponent(j.name)}/runs?limit=20`)
-        .then((x) => x.runs.map((r) => ({ ...r, title: j.title }))).catch(() => [])));
-      if (!alive) return;
+      if (!alive || mine !== gen) return;
+      const js = d.jobs || [];
+      const err = d.data_status && d.data_status !== "ok" ? `Job history unavailable: ${d.data_error || ""}` : "";
+      const failedNames = [];
+      const lists = await Promise.all(js.map((j) => api(`/api/jobs/${encodeURIComponent(j.name)}/runs?limit=20`)
+        .then((x) => x.runs.map((r) => ({ ...r, title: j.title })))
+        .catch(() => { failedNames.push(j.title); return []; })));
+      if (!alive || mine !== gen) return;
+      jobs = js; loadErr = err; missingRuns = failedNames;
       runs = lists.flat().sort((a, b) => parseTime(b.started_at) - parseTime(a.started_at));
     } catch (e) {
-      if (!alive || e.status === 401) return;
+      if (!alive || mine !== gen || e.status === 401) return;
       loadErr = `Could not load automations: ${e.message}`;
     }
     render();
@@ -120,7 +129,7 @@ export function mount(el) {
         const job = jobs.find((j) => j.name === name);
         if (announce) {
           haptic(15);
-          toast(`${job ? job.title : name}: ${r.status}${r.summary ? ` · ${r.summary}` : ""}`, TONE[r.status] === "bad" ? "bad" : "ok");
+          toast(`${job ? job.title : name}: ${r.status}${r.summary ? ` · ${r.summary}` : ""}`, r.status === "success" ? "ok" : "bad");
         }
         await load();
       } catch (e) {

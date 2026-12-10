@@ -208,7 +208,8 @@ async def test_eod_close_records_networth_snapshot_only_when_complete():
     today = datetime(2026, 12, 8, 16, 30, tzinfo=PKT)
     snaps = []
 
-    async def snap(d):
+    async def snap(d, quotes):
+        assert "OGDC" in quotes  # valued with the quote map the job checked
         snaps.append(d)
         return "net worth 100.00 recorded"
 
@@ -222,13 +223,13 @@ async def test_eod_close_records_networth_snapshot_only_when_complete():
     await eod_close_job(deps)(RunContext(1, "m"))
     assert snaps == [day]  # SYS missing: no half-priced chart point
 
-    async def boom(d):
+    async def boom(d, quotes):
         raise RuntimeError("db down")
 
     deps = _eod(day, {"OGDC"}, {"OGDC": _vq("OGDC", as_of=today)}, [])
     deps.save_snapshot = boom
     res = await eod_close_job(deps)(RunContext(1, "m"))
-    assert res.status == "success" and "net-worth snapshot failed" in res.summary
+    assert res.status == "partial" and "net-worth snapshot failed" in res.summary
 
 
 async def test_eod_close_all_partial_none():

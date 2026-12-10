@@ -168,7 +168,7 @@ class NetWorthRepo:
                 (session_date, net_worth, market_value, cash, invested),
             )
 
-    async def list(self, limit: int = 400) -> list[dict]:
+    async def list(self, limit: int = 10000) -> list[dict]:  # ~40 years of trading days
         async with self._db.connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
