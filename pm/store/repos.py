@@ -365,10 +365,162 @@ class AlertRepo:
         async with self._db.connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
-                    "select id, kind, severity, dedupe_key, title, body, channels, created_at "
-                    "from pm.alerts order by created_at desc, id desc limit %s",
+                    "select id, kind, severity, dedupe_key, title, body, channels, created_at, "
+                    "read_at from pm.alerts order by created_at desc, id desc limit %s",
                     (limit,),
                 )
+                return await cur.fetchall()
+
+    async def unread_count(self) -> int:
+        async with self._db.connection() as conn:
+            cur = await conn.execute("select count(*) from pm.alerts where read_at is null")
+            return (await cur.fetchone())[0]
+
+    async def mark_all_read(self) -> int:
+        async with self._db.connection() as conn:
+            cur = await conn.execute(
+                "update pm.alerts set read_at = now() where read_at is null returning id")
+            return len(await cur.fetchall())
+
+
+_REPORT_COLS = ("id, agent, title, summary, url, symbols, importance, published_at, created_at, "
+                "dedupe_key, briefing_id")
+
+
+class ReportRepo:
+    """Worker agents' findings. A report is filed once (dedupe_key) and seen by one briefing."""
+
+    def __init__(self, db: Database):
+        self._db = db
+
+    async def add(self, agent: str, title: str, summary: str, dedupe_key: str, *,
+                  url: str | None = None, symbols: list[str] | None = None, importance: int = 3,
+                  published_at: datetime | None = None) -> int | None:
+        """New report id, or None when this dedupe_key was already filed."""
+        async with self._db.connection() as conn:
+            cur = await conn.execute(
+                "insert into pm.agent_reports (agent, title, summary, url, symbols, importance, "
+                "published_at, dedupe_key) values (%s,%s,%s,%s,%s,%s,%s,%s) "
+                "on conflict (dedupe_key) do nothing returning id",
+                (agent, title[:300], summary[:2000], url, list(symbols or []), importance,
+                 published_at, dedupe_key[:300]),
+            )
+            row = await cur.fetchone()
+            return row[0] if row else None
+
+    async def _rows(self, sql: str, params: tuple = ()) -> list[dict]:
+        async with self._db.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(sql, params)
+                return await cur.fetchall()
+
+    async def recent(self, agent: str | None = None, limit: int = 50) -> list[dict]:
+        if agent:
+            return await self._rows(f"select {_REPORT_COLS} from pm.agent_reports where agent = %s "
+                                    "order by created_at desc, id desc limit %s", (agent, limit))
+        return await self._rows(f"select {_REPORT_COLS} from pm.agent_reports "
+                                "order by created_at desc, id desc limit %s", (limit,))
+
+    async def unseen(self, limit: int = 60) -> list[dict]:
+        """Not yet read by a briefing: most important first, then newest."""
+        return await self._rows(f"select {_REPORT_COLS} from pm.agent_reports "
+                                "where briefing_id is null "
+                                "order by importance desc, created_at desc limit %s", (limit,))
+
+    async def mark_seen(self, ids: list[int], briefing_id: int) -> None:
+        if not ids:
+            return
+        async with self._db.connection() as conn:
+            await conn.execute("update pm.agent_reports set briefing_id = %s where id = any(%s)",
+                               (briefing_id, list(ids)))
+
+    async def stats(self) -> dict[str, dict]:
+        rows = await self._rows(
+            "select agent, count(*) as total, max(created_at) as last_at, "
+            "count(*) filter (where briefing_id is null) as unseen, "
+            "count(*) filter (where created_at > now() - interval '24 hours') as last_24h "
+            "from pm.agent_reports group by agent")
+        return {r["agent"]: r for r in rows}
+
+
+_KNOW_COLS = "id, kind, symbol, title, content, sources, active, created_at, updated_at"
+
+
+class KnowledgeRepo:
+    """What the CEO has learned. One row per (kind, symbol, title); re-learning updates it."""
+
+    def __init__(self, db: Database):
+        self._db = db
+
+    async def _rows(self, sql: str, params: tuple = ()) -> list[dict]:
+        async with self._db.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(sql, params)
+                return await cur.fetchall()
+
+    async def list(self, active_only: bool = False, limit: int = 500) -> list[dict]:
+        where = "where active" if active_only else ""
+        return await self._rows(f"select {_KNOW_COLS} from pm.knowledge {where} "
+                                "order by updated_at desc, id desc limit %s", (limit,))
+
+    async def upsert(self, kind: str, symbol: str | None, title: str, content: str,
+                     sources: list[int]) -> int:
+        async with self._db.connection() as conn:
+            cur = await conn.execute(
+                "insert into pm.knowledge (kind, symbol, title, content, sources) "
+                "values (%s,%s,%s,%s,%s) "
+                "on conflict (kind, coalesce(symbol, ''), lower(title)) do update set "
+                "content = excluded.content, updated_at = now(), "
+                "sources = (select array(select distinct unnest(pm.knowledge.sources || excluded.sources))) "
+                "returning id",
+                (kind, symbol, title[:200], content[:2000], list(sources)),
+            )
+            return (await cur.fetchone())[0]
+
+    async def update(self, kid: int, *, active: bool | None = None,
+                     content: str | None = None) -> bool:
+        sets, params = [], []
+        if active is not None:
+            sets.append("active = %s"); params.append(active)
+        if content is not None:
+            sets.append("content = %s"); params.append(content[:2000])
+        if not sets:
+            return True
+        async with self._db.connection() as conn:
+            cur = await conn.execute(
+                f"update pm.knowledge set {', '.join(sets)}, updated_at = now() where id = %s "
+                "returning id", (*params, kid))
+            return await cur.fetchone() is not None
+
+    async def delete(self, kid: int) -> bool:
+        async with self._db.connection() as conn:
+            cur = await conn.execute("delete from pm.knowledge where id = %s returning id", (kid,))
+            return await cur.fetchone() is not None
+
+
+_BRIEF_COLS = "id, created_at, trigger, headline, summary, recommendations, risks, report_ids, model"
+
+
+class BriefingRepo:
+    def __init__(self, db: Database):
+        self._db = db
+
+    async def add(self, trigger: str, headline: str, summary: str, recommendations: list,
+                  risks: list, report_ids: list[int], model: str | None) -> int:
+        async with self._db.connection() as conn:
+            cur = await conn.execute(
+                "insert into pm.briefings (trigger, headline, summary, recommendations, risks, "
+                "report_ids, model) values (%s,%s,%s,%s,%s,%s,%s) returning id",
+                (trigger, headline[:300], summary[:6000], Jsonb(recommendations), Jsonb(risks),
+                 list(report_ids), model),
+            )
+            return (await cur.fetchone())[0]
+
+    async def recent(self, limit: int = 10) -> list[dict]:
+        async with self._db.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(f"select {_BRIEF_COLS} from pm.briefings "
+                                  "order by created_at desc, id desc limit %s", (limit,))
                 return await cur.fetchall()
 
 

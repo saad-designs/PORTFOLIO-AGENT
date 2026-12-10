@@ -26,8 +26,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from pm.alerts.service import AlertService
-from pm.api import (routes_alerts, routes_auth, routes_chat, routes_health, routes_jobs,
-                    routes_ledger, routes_portfolio)
+from pm.api import (routes_agency, routes_alerts, routes_auth, routes_chat, routes_health,
+                    routes_jobs, routes_ledger, routes_portfolio)
 from pm.api.common import AppDeps, Repos
 from pm.alerts.db_watch import DbOutageMonitor
 from pm.api.wiring import (LastKnown, make_alert_check, make_held_symbols,
@@ -43,8 +43,11 @@ from pm.prices.engine import PriceEngine
 from pm.prices.psx import fetch_company_quotes
 from pm.prices.tradingview import fetch_scan
 from pm.store.db import Database, DatabaseUnavailable
-from pm.store.repos import (AlertRepo, AlertRuleRepo, ChatRepo, JobRunRepo, LedgerRepo,
-                            NetWorthRepo, PushSubRepo, QuoteRepo, SettingsRepo)
+from pm.store.repos import (AlertRepo, AlertRuleRepo, BriefingRepo, ChatRepo, JobRunRepo,
+                            KnowledgeRepo, LedgerRepo, NetWorthRepo, PushSubRepo, QuoteRepo,
+                            ReportRepo, SettingsRepo)
+from pm.brain.ceo import ceo_job_spec
+from pm.api.wiring import make_ceo
 
 log = logging.getLogger("pm.api")
 
@@ -154,6 +157,8 @@ def build_deps(settings: Settings, handle: DbHandle, http: httpx.AsyncClient) ->
         settings=SettingsRepo(handle), chats=ChatRepo(handle),
         alert_rules=AlertRuleRepo(handle), alerts=AlertRepo(handle),
         push_subs=PushSubRepo(handle), history=NetWorthRepo(handle),
+        reports=ReportRepo(handle), knowledge=KnowledgeRepo(handle),
+        briefings=BriefingRepo(handle),
     )
     alert_service = AlertService(repos.alerts, repos.push_subs, settings, http)
     router = LLMRouter(settings, http)
@@ -181,7 +186,7 @@ def build_deps(settings: Settings, handle: DbHandle, http: httpx.AsyncClient) ->
                      save_snapshot=make_networth_snapshot(repos)),
         BackupDeps(database_url=settings.database_url, backup_dir=Path(settings.backup_dir)),
     )
-    return AppDeps(
+    deps = AppDeps(
         db=handle, repos=repos, engine=engine, runner=runner, alert_service=alert_service,
         router=router, brain=BrainChat(router, repos.chats), http=http, clock=now_pkt,
         limiter=LoginLimiter(), scheduler=AsyncIOScheduler(timezone=PKT),
@@ -189,6 +194,8 @@ def build_deps(settings: Settings, handle: DbHandle, http: httpx.AsyncClient) ->
         db_monitor=(DbOutageMonitor(handle.ping, lambda: handle.error, alert_service, now_pkt)
                     if settings.database_url else None),
     )
+    runner.register(ceo_job_spec(make_ceo(deps)))
+    return deps
 
 
 @asynccontextmanager
@@ -246,7 +253,7 @@ def create_app(settings: Settings, deps: AppDeps | None = None) -> FastAPI:
                              "data_error": str(exc)}, status_code=503)
 
     for module in (routes_auth, routes_health, routes_portfolio, routes_ledger, routes_jobs,
-                   routes_chat, routes_alerts):
+                   routes_chat, routes_alerts, routes_agency):
         app.include_router(module.router)
     if WEB_DIR.is_dir():
         app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

@@ -167,6 +167,34 @@ async def test_quiet_hour_boundaries(hour, suppressed):
     assert res["suppressed"] is suppressed
 
 
+DISCORD = "https://discord.com/api/webhooks/1/abc"
+
+
+async def test_discord_gets_every_delivered_alert_and_replaces_whatsapp_fallback():
+    svc, _ = make(subs=FakeSubs(endpoints=()))
+    svc._settings = svc._settings.model_copy(update={"discord_webhook_url": DISCORD})
+    with respx.mock(assert_all_called=False) as m:
+        hook = m.post(DISCORD).respond(204)
+        wa = m.post(f"{BRIDGE}/api/send-alert").respond(200, json={"status": "sent"})
+        res = await svc.notify(AlertEvent("briefing", "normal", "b1", "CEO briefing: Quiet", "B"))
+    assert res == {"push_sent": 0, "whatsapp": False, "suppressed": False, "discord": True,
+                   "recorded": True}
+    assert not wa.called
+    import json
+    sent = json.loads(hook.calls[0].request.content)
+    assert sent["content"].startswith("🧠 **CEO briefing: Quiet**") and sent["allowed_mentions"] == {"parse": []}
+
+
+async def test_discord_failure_falls_back_to_whatsapp():
+    svc, _ = make(subs=FakeSubs(endpoints=()))
+    svc._settings = svc._settings.model_copy(update={"discord_webhook_url": DISCORD})
+    with respx.mock(assert_all_called=False) as m:
+        m.post(DISCORD).respond(500)
+        wa = m.post(f"{BRIDGE}/api/send-alert").respond(200, json={"status": "sent"})
+        res = await svc.notify(ev())
+    assert res["discord"] is False and res["whatsapp"] is True and wa.called
+
+
 async def test_whatsapp_used_when_no_push_delivered():
     svc, _ = make(subs=FakeSubs(endpoints=()))
     with respx.mock as m:

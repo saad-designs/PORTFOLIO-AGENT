@@ -57,7 +57,16 @@ async def delete_rule(rule_id: int, deps: AppDeps = Depends(get_deps)):
 
 @router.get("/api/alerts")
 async def list_alerts(limit: int = Query(50, ge=1, le=200), deps: AppDeps = Depends(get_deps)):
-    return respond({"alerts": await deps.repos.alerts.recent(limit)})
+    """The in-app inbox: recent alerts plus how many are unread."""
+    alerts = await deps.repos.alerts.recent(limit)
+    unread_fn = getattr(deps.repos.alerts, "unread_count", None)
+    unread = await unread_fn() if unread_fn else sum(1 for a in alerts if not a.get("read_at"))
+    return respond({"alerts": alerts, "unread": unread})
+
+
+@router.post("/api/alerts/read")
+async def mark_alerts_read(deps: AppDeps = Depends(get_deps)):
+    return respond({"marked": await deps.repos.alerts.mark_all_read()})
 
 
 @router.post("/api/alerts/test")

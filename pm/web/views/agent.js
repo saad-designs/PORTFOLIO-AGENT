@@ -23,7 +23,8 @@ function bubble(m) {
 export function mount(el) {
   let alive = true;
   el.innerHTML = `<div class="chat">
-    <div class="page-head"><div><h1>Agent</h1><p class="sub">Answers from your holdings, prices and system health.</p></div></div>
+    <a class="back" href="#agency">${icon("back", "ic-sm")}Agency</a>
+    <div class="page-head" style="margin-top:0"><div><h1>Ask</h1><p class="sub">Answers from your holdings, prices and system health.</p></div></div>
     <div id="thread" class="thread" aria-live="polite"><div class="sk" style="height:60px;width:70%"></div></div>
     <p id="chat-err" class="err" role="alert" hidden></p>
     <div class="composer">

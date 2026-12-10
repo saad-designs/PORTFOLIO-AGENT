@@ -169,9 +169,21 @@ class FakeRules:
 
 
 class FakeAlerts:
+    def __init__(self):
+        self.read_at = None
+
     async def recent(self, limit=50):
         return [{"id": 1, "kind": "price", "severity": "normal", "dedupe_key": "k",
-                 "title": "t", "body": "b", "channels": {}, "created_at": NOW}]
+                 "title": "t", "body": "b", "channels": {}, "created_at": NOW,
+                 "read_at": self.read_at}]
+
+    async def unread_count(self):
+        return 0 if self.read_at else 1
+
+    async def mark_all_read(self):
+        n = 0 if self.read_at else 1
+        self.read_at = NOW
+        return n
 
 
 class FakePush:
@@ -265,6 +277,9 @@ def make_deps(**over):
         alerts=FakeAlerts(),
         push_subs=FakePush(),
         history=over.pop("history", None),
+        reports=over.pop("reports", None),
+        knowledge=over.pop("knowledge", None),
+        briefings=over.pop("briefings", None),
     )
     runner = over.pop("runner", None)
     if runner is None:
@@ -309,7 +324,115 @@ PROTECTED = [
     ("post", "/api/alerts/test"),
     ("get", "/api/push/vapid-key"), ("post", "/api/push/subscribe"),
     ("post", "/api/push/unsubscribe"), ("get", "/api/history/networth"),
+    ("post", "/api/alerts/read"), ("get", "/api/agency"), ("get", "/api/briefings"),
+    ("get", "/api/reports"), ("post", "/api/reports"), ("get", "/api/knowledge"),
+    ("patch", "/api/knowledge/1"), ("delete", "/api/knowledge/1"),
 ]
+
+
+class FakeReportRepo:
+    def __init__(self):
+        self.rows = []
+
+    async def add(self, agent, title, summary, key, *, url=None, symbols=None, importance=3,
+                  published_at=None):
+        self.rows.append(dict(id=len(self.rows) + 1, agent=agent, title=title, summary=summary,
+                              url=url, symbols=symbols or [], importance=importance,
+                              dedupe_key=key, briefing_id=None, created_at=NOW,
+                              published_at=None))
+        return len(self.rows)
+
+    async def recent(self, agent=None, limit=50):
+        return [r for r in self.rows if agent in (None, r["agent"])][:limit]
+
+    async def stats(self):
+        out = {}
+        for r in self.rows:
+            s = out.setdefault(r["agent"], {"agent": r["agent"], "total": 0, "unseen": 0,
+                                            "last_24h": 0, "last_at": NOW})
+            s["total"] += 1; s["last_24h"] += 1; s["unseen"] += r["briefing_id"] is None
+        return out
+
+
+class FakeKnowledgeRepo:
+    def __init__(self):
+        self.rows = {1: dict(id=1, kind="rule", symbol=None, title="Cut losers",
+                             content="Sell below -20%.", sources=[], active=True)}
+
+    async def list(self, active_only=False, limit=500):
+        return [r for r in self.rows.values() if r["active"] or not active_only]
+
+    async def update(self, kid, active=None, content=None):
+        if kid not in self.rows:
+            return False
+        if active is not None:
+            self.rows[kid]["active"] = active
+        if content is not None:
+            self.rows[kid]["content"] = content
+        return True
+
+    async def delete(self, kid):
+        return self.rows.pop(kid, None) is not None
+
+
+class FakeBriefingRepo:
+    async def recent(self, limit=10):
+        return [dict(id=3, created_at=NOW, trigger="scheduled", headline="Quiet day",
+                     summary="Nothing new.", recommendations=[], risks=[], report_ids=[],
+                     model="m")][:limit]
+
+
+def agency_client():
+    deps = make_deps(reports=FakeReportRepo(), knowledge=FakeKnowledgeRepo(),
+                     briefings=FakeBriefingRepo())
+    return client_for(deps), deps
+
+
+def test_agency_overview_lists_agents_ceo_and_counts():
+    c, deps = agency_client()
+    r = c.post("/api/reports", json={"title": "Heard SYS is bidding", "symbols": ["sys"],
+                                     "importance": 4, "url": "https://example.com/a"})
+    assert r.status_code == 201
+    body = c.get("/api/agency").json()
+    agents = {a["id"]: a for a in body["agents"]}
+    assert agents["manual"]["live"] is True and agents["manual"]["reports_total"] == 1
+    assert agents["news"]["live"] is False and agents["news"]["stage"] == 2
+    assert body["ceo"]["briefing"]["headline"] == "Quiet day"
+    assert body["ceo"]["unseen_reports"] == 1 and body["ceo"]["lessons"] == 1
+    [rep] = c.get("/api/reports?agent=manual").json()["reports"]
+    assert rep["symbols"] == ["SYS"] and rep["importance"] == 4
+    assert c.get("/api/briefings").json()["briefings"][0]["id"] == 3
+
+
+def test_manual_report_validation():
+    c, _ = agency_client()
+    assert c.post("/api/reports", json={"title": "x", "symbols": ["BAD SYM"]}).status_code == 422
+    assert c.post("/api/reports", json={"title": "x", "url": "javascript:alert(1)"}).status_code == 422
+    assert c.post("/api/reports", json={"title": ""}).status_code == 422
+
+
+def test_knowledge_can_be_switched_off_edited_and_deleted():
+    c, deps = agency_client()
+    assert c.patch("/api/knowledge/1", json={"active": False}).status_code == 200
+    assert deps.repos.knowledge.rows[1]["active"] is False
+    assert c.patch("/api/knowledge/1", json={"content": "Sell below -25%."}).status_code == 200
+    assert c.get("/api/knowledge").json()["knowledge"][0]["content"] == "Sell below -25%."
+    assert c.patch("/api/knowledge/9", json={"active": True}).status_code == 404
+    assert c.delete("/api/knowledge/1").status_code == 200
+    assert c.delete("/api/knowledge/1").status_code == 404
+
+
+def test_agency_without_storage_is_503_not_crash():
+    c = client_for()
+    assert c.get("/api/agency").status_code == 503
+
+
+def test_inbox_unread_and_mark_read():
+    c = client_for()
+    body = c.get("/api/alerts").json()
+    assert body["unread"] == 1 and body["alerts"][0]["title"] == "t"
+    assert c.post("/api/alerts/read").json()["marked"] == 1
+    assert c.get("/api/alerts").json()["unread"] == 0
 
 
 def test_networth_history_endpoint():
@@ -825,7 +948,7 @@ def test_real_app_boots_without_database(monkeypatch):
         assert body["data_status"] == "unavailable"
         assert "PM_DATABASE_URL" in body["data_error"]
         names = {j["name"] for j in c.get("/api/jobs").json()["jobs"]}
-        assert names == {"prices", "eod_close", "backup"}
+        assert names == {"prices", "eod_close", "backup", "ceo_briefing"}
 
 
 def test_db_retry_connects_later(monkeypatch):

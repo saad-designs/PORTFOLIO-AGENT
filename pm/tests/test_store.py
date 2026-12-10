@@ -197,6 +197,55 @@ async def test_networth_history_upsert_and_list(db):
     assert rows[-1]["net_worth"] == D("54700")
 
 
+async def test_agency_reports_dedupe_unseen_and_stats(db):
+    from pm.store.repos import ReportRepo
+    repo = ReportRepo(db)
+    a = await repo.add("news", "SYS wins contract", "big deal", "news:1", url="https://x/1",
+                       symbols=["SYS"], importance=4)
+    assert a is not None
+    assert await repo.add("news", "SYS wins contract", "again", "news:1") is None  # filed once
+    b = await repo.add("manual", "My note", "", "manual:1", importance=2)
+    unseen = await repo.unseen()
+    assert [r["id"] for r in unseen] == [a, b]  # most important first
+    assert unseen[0]["symbols"] == ["SYS"]
+    await repo.mark_seen([a], 7)
+    assert [r["id"] for r in await repo.unseen()] == [b]
+    stats = await repo.stats()
+    assert stats["news"]["total"] == 1 and stats["news"]["unseen"] == 0
+    assert stats["manual"]["unseen"] == 1
+    assert [r["id"] for r in await repo.recent("manual")] == [b]
+
+
+async def test_knowledge_upsert_merges_sources_and_can_be_switched_off(db):
+    from pm.store.repos import KnowledgeRepo
+    repo = KnowledgeRepo(db)
+    k = await repo.upsert("tactic", "SYS", "Margin first", "Watch margins.", [1])
+    assert await repo.upsert("tactic", "SYS", "margin FIRST", "Watch margins closely.", [2, 1]) == k
+    [row] = await repo.list()
+    assert row["content"] == "Watch margins closely." and sorted(row["sources"]) == [1, 2]
+    assert await repo.update(k, active=False)
+    assert await repo.list(active_only=True) == []
+    assert await repo.update(999, active=True) is False
+    assert await repo.delete(k) and await repo.list() == []
+
+
+async def test_briefings_and_inbox_read_state(db):
+    from pm.store.repos import AlertRepo, BriefingRepo
+    br = BriefingRepo(db)
+    bid = await br.add("manual", "Quiet day", "Nothing new.",
+                       [{"symbol": "SYS", "action": "hold"}], ["rupee"], [1, 2], "m")
+    [row] = await br.recent()
+    assert row["id"] == bid and row["recommendations"][0]["action"] == "hold"
+    assert row["report_ids"] == [1, 2] and row["risks"] == ["rupee"]
+    alerts = AlertRepo(db)
+    await alerts.record("briefing", "normal", "b:1", "t", "b", {})
+    await alerts.record("test", "normal", "t:1", "t", "b", {})
+    assert await alerts.unread_count() == 2
+    assert await alerts.mark_all_read() == 2
+    assert await alerts.unread_count() == 0
+    assert all(a["read_at"] is not None for a in await alerts.recent())
+
+
 def test_tv_json_without_new_fields_still_loads():
     from pm.store.repos import _tv_from_json
     tv = _tv_from_json({"symbol": "A", "price": "1", "change_pct": None, "volume": None,

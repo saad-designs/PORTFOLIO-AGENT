@@ -18,8 +18,8 @@ import bcrypt
 from pm.clock import now_pkt
 from pm.jobs.runner import JobResult, JobRunner, JobSpec
 from pm.prices.models import Quote, TvQuote, VerifiedQuote
-from pm.tests.test_api import (FakeEngine, FakeLedger, FakeRuns, entry, make_deps,
-                               make_settings)
+from pm.tests.test_api import (FakeEngine, FakeKnowledgeRepo, FakeLedger, FakeReportRepo,
+                               FakeRuns, entry, make_deps, make_settings)
 
 D = Decimal
 HOST, PORT = "127.0.0.1", 8765
@@ -94,6 +94,91 @@ class DevHistory:
                 for i, v in enumerate(base)]
 
 
+class DevReports(FakeReportRepo):
+    async def unseen(self, limit=60):
+        return [r for r in self.rows if r["briefing_id"] is None][:limit]
+
+    async def mark_seen(self, ids, bid):
+        for r in self.rows:
+            if r["id"] in ids:
+                r["briefing_id"] = bid
+
+
+class DevKnowledge(FakeKnowledgeRepo):
+    async def list(self, active_only=False, limit=500):
+        return [dict(r, sources=r.get("sources", []), updated_at=r.get("updated_at", now_pkt()))
+                for r in self.rows.values() if r["active"] or not active_only]
+
+    async def upsert(self, kind, symbol, title, content, sources):
+        for r in self.rows.values():
+            if (r["kind"], r["symbol"], r["title"].lower()) == (kind, symbol, title.lower()):
+                r.update(content=content, sources=sorted(set(r["sources"]) | set(sources)),
+                         updated_at=now_pkt())
+                return r["id"]
+        kid = max(self.rows, default=0) + 1
+        self.rows[kid] = dict(id=kid, kind=kind, symbol=symbol, title=title, content=content,
+                              sources=list(sources), active=True, updated_at=now_pkt())
+        return kid
+
+
+class DevBriefings:
+    def __init__(self):
+        self.rows = []
+
+    async def add(self, trigger, headline, summary, recs, risks, report_ids, model):
+        self.rows.insert(0, dict(id=len(self.rows) + 1, created_at=now_pkt(), trigger=trigger,
+                                 headline=headline, summary=summary, recommendations=recs,
+                                 risks=risks, report_ids=report_ids, model=model))
+        return self.rows[0]["id"]
+
+    async def recent(self, limit=10):
+        return self.rows[:limit]
+
+
+class DevRouter:
+    """Answers the CEO with a canned briefing (no network)."""
+
+    def usage(self):
+        return {"models": {}, "cooldowns": {}, "blacklisted": [], "disabled_providers": {}}
+
+    async def complete(self, system, messages, max_output_tokens=1500):
+        import json
+        from pm.llm.router import LLMReply
+        await asyncio.sleep(2)
+        return LLMReply(json.dumps({
+            "headline": "Systems' contract news is the one to watch; Hub Power's price needs checking",
+            "summary": "The news agent picked up a large export contract for Systems, and an analyst on "
+                       "YouTube expects margins to hold. Hub Power's price feed disagrees with TradingView "
+                       "by 7%, so no conclusion is drawn from it today. Oil & Gas Development is flat.",
+            "recommendations": [
+                {"symbol": "SYS", "action": "hold", "reason": "Contract win supports earnings; price already "
+                 "moved 1.3% today, so no rush to add.", "confidence": "medium", "sources": [1, 2]},
+                {"symbol": "HUBC", "action": "watch", "reason": "Price is suspect (PSX vs TradingView gap). "
+                 "Re-check before acting.", "confidence": "low", "sources": []},
+                {"symbol": "MEBL", "action": "buy", "reason": "Strong deposit growth.", "confidence": "medium",
+                 "sources": [3]}],
+            "learned": [{"kind": "tactic", "symbol": None, "title": "Contract wins move IT stocks for a day",
+                         "content": "Large contract announcements lift IT names for about a session; "
+                                    "the move often fades.", "sources": [1]}],
+            "risks": ["Rupee weakness ahead of the IMF review", "Circular debt payments to IPPs"],
+        }), "groq", "dev-model")
+
+
+def _seed_reports(now):
+    reps = DevReports()
+    reps.rows = []
+    seed = [("news", "Systems wins $40m export contract", "Five-year deal with a Gulf bank.",
+             "https://example.com/sys", ["SYS"], 4),
+            ("social", "ARN Securities: IT margins should hold in 2027", "YouTube, 14 min.",
+             "https://www.youtube.com/watch?v=example", ["SYS"], 3),
+            ("manual", "Friend at Meezan says deposits up 20%", "", None, ["MEBL"], 2)]
+    for i, (agent, title, summary, url, syms, imp) in enumerate(seed, 1):
+        reps.rows.append(dict(id=i, agent=agent, title=title, summary=summary, url=url,
+                              symbols=syms, importance=imp, dedupe_key=f"dev:{i}", briefing_id=None,
+                              created_at=now - timedelta(hours=i * 3), published_at=None))
+    return reps
+
+
 def _vq(symbol, price, status, reason, as_of, ldcp):
     name, sector = NAMES[symbol]
     tv = TvQuote(symbol, D(price), None, None, as_of, 900, name=name, sector=sector)
@@ -157,9 +242,14 @@ def build_dev_app():
                                 "backup": now + timedelta(hours=9)})
 
     deps = make_deps(ledger=ledger, engine=engine, runs=runs, runner=runner, db=DevDb(),
-                     history=DevHistory(today))
+                     history=DevHistory(today), reports=_seed_reports(now),
+                     knowledge=DevKnowledge(), briefings=DevBriefings())
     deps.clock = now_pkt
     deps.scheduler = scheduler
+    deps.router = DevRouter()
+    from pm.api.wiring import make_ceo
+    from pm.brain.ceo import ceo_job_spec
+    runner.register(ceo_job_spec(make_ceo(deps)))
     pw_hash = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(4)).decode()
     return create_app(make_settings(password_hash=pw_hash), deps)
 

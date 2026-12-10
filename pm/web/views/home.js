@@ -8,6 +8,7 @@ import { seg, countUp, sparkline, togglePrivacy, amountsHidden, enablePull, hapt
 import { subscribe, snapshot, refresh, banners, statusLine, todayPartial, healthTone, healthDetail,
   valueOrNa, SESSION, openHolding } from "./portfolio.js";
 import { openTrade } from "./trade.js";
+import { openInbox } from "./inbox.js";
 
 const SEEN_KEY = "pm.nwSeen";
 const PALETTE = ["#8fa8ff", "#6fd3c6", "#c59bff", "#ff9f6b", "#7cc4ff", "#d6e36b", "#f28db2", "#b0bccb"];
@@ -15,7 +16,7 @@ const JOB_TONE = { success: "ok", partial: "warn", failed: "bad", interrupted: "
 
 let range = "day";
 let firstOpen = true;
-let extras = { history: null, jobs: null, insight: undefined };
+let extras = { history: null, jobs: null, briefing: undefined, unread: 0 };
 
 const figure = (v) => `<span class="cur">Rs</span>${esc(number(v, 2) || "")}`;
 const frame = (n) => `<span class="cur">Rs</span>${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -68,6 +69,7 @@ function hero(p, h, fetchedAt, draw) {
       <span class="badge ${sTone}"><i class="dot ${sTone}${p.session_state === "open" ? " live" : ""}"></i>${esc(sLabel)}</span>
       <span class="grow"></span>
       <button class="hdot" id="hdot" aria-label="System ${esc(h ? h.status : "status unknown")}, tap for details"><i class="dot ${healthTone(h)}"></i>System</button>
+      <button class="iconbtn bellbtn" id="bell" aria-label="Inbox${extras.unread ? `, ${extras.unread} unread` : ""}">${icon("bell")}${extras.unread ? `<span class="nbadge">${extras.unread > 99 ? "99+" : extras.unread}</span>` : ""}</button>
       <button class="iconbtn" id="eye" aria-pressed="${hidden}" aria-label="${hidden ? "Show" : "Hide"} amounts">${icon(hidden ? "eyeOff" : "eye")}</button>
     </div>
     <p class="hero-lbl">${esc(label)}</p>
@@ -140,15 +142,22 @@ function automations() {
     <div class="tile-head"><h2>Automations</h2><a href="#activity">Activity</a></div>${body}</section>`;
 }
 
-function agentTile() {
-  const m = extras.insight;
+const ACTION_TONE = { buy: "ok", add: "ok", hold: "", watch: "mute", trim: "warn", sell: "bad" };
+
+function ceoTile() {
+  const b = extras.briefing;
   let body;
-  if (extras.chatErr) body = `<p class="err small">Couldn't load the agent's messages: ${esc(extras.chatErr)}</p>`;
-  else if (m === undefined) body = `<div class="sk" style="height:60px"></div>`;
-  else if (!m) body = `<p class="muted small">Ask about today's moves, what to trim, or any stock you hold.</p>`;
-  else body = `<p class="insight">${esc(m.content)}</p><p class="meta" style="margin:8px 0 0">${m.created_at ? relTime(m.created_at) : ""}</p>`;
+  if (extras.briefingErr) body = `<p class="err small">Couldn't load the CEO's briefing: ${esc(extras.briefingErr)}</p>`;
+  else if (b === undefined) body = `<div class="sk" style="height:60px"></div>`;
+  else if (!b) body = `<p class="muted small">No briefing yet. The CEO writes one at 8:30 and 17:30 on weekdays.</p>`;
+  else {
+    const recs = b.recommendations.slice(0, 3);
+    body = `<p class="insight"><b>${esc(b.headline)}</b></p>
+      ${recs.length ? `<p class="recline">${recs.map((r) => `<span class="badge ${ACTION_TONE[r.action] ?? ""}">${esc(r.action)} ${esc(r.symbol)}</span>`).join("")}</p>` : ""}
+      <p class="meta" style="margin:8px 0 0">${relTime(b.created_at)}</p>`;
+  }
   return `<section class="tile span2 rise" style="--i:5">
-    <div class="tile-head"><h2>Agent</h2><a href="#agent">Ask</a></div>${body}</section>`;
+    <div class="tile-head"><h2>CEO briefing</h2><a href="#agency">Agency</a></div>${body}</section>`;
 }
 
 function tiles(p) {
@@ -166,10 +175,11 @@ export function mount(el) {
   async function loadExtras() {
     // a failed request is shown as "couldn't load", never as an empty (healthy-looking) tile
     const fail = (e) => ({ err: e.status === 401 ? null : e.message || "unavailable" });
-    const [hist, jobs, chat] = await Promise.all([
+    const [hist, jobs, brief, inbox] = await Promise.all([
       api("/api/history/networth").catch(fail),
       api("/api/jobs").catch(fail),
-      api("/api/chat").catch(fail),
+      api("/api/briefings?limit=1").catch(fail),
+      api("/api/alerts?limit=1").catch(fail),
     ]);
     if (!alive) return;
     extras = {
@@ -177,8 +187,9 @@ export function mount(el) {
       historyErr: hist.err || hist.error || null,
       jobs: jobs.jobs || [],
       jobsErr: jobs.err || (jobs.data_status && jobs.data_status !== "ok" ? jobs.data_error || jobs.data_status : null),
-      insight: [...(chat.messages || [])].reverse().find((m) => m.role === "assistant") || null,
-      chatErr: chat.err || null,
+      briefing: brief.err === undefined ? (brief.briefings || [])[0] || null : undefined,
+      briefingErr: brief.err || null,
+      unread: inbox.unread || 0,
     };
     render();
   }
@@ -192,7 +203,7 @@ export function mount(el) {
     }
     const draw = firstOpen && !reduced();
     el.innerHTML = `${banners(p, netErr, fetchedAt)}${hero(p, health, fetchedAt, draw && extras.history !== null)}
-      <div class="bento">${tiles(p)}${allocation(p)}${movers(p)}${automations()}${agentTile()}</div>
+      <div class="bento">${tiles(p)}${allocation(p)}${movers(p)}${automations()}${ceoTile()}</div>
       <button class="btn primary fab" id="fab">${icon("plus", "ic-sm")}Add trade</button>`;
     if (!firstOpen) el.querySelectorAll(".rise").forEach((r) => r.classList.remove("rise"));
     else if (extras.history !== null) firstOpen = false;
@@ -213,6 +224,7 @@ export function mount(el) {
     const s = ev.target.closest("[data-seg=range]");
     if (s) { range = s.dataset.v; haptic(); render(); return; }
     if (ev.target.closest("#eye")) { togglePrivacy(); render(); return; }
+    if (ev.target.closest("#bell")) { openInbox(() => { extras.unread = 0; if (alive) render(); }); return; }
     if (ev.target.closest("#hdot")) {
       const d = el.querySelector("#hdetail");
       d.textContent = healthDetail(snap.health);

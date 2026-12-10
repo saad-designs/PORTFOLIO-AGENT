@@ -46,7 +46,8 @@ def test_devserver_builds_its_app_without_serving():
         assert c.post("/api/login", json={"password": PASSWORD}).status_code == 200
         body = c.get("/api/portfolio").json()
         assert {h["status"] for h in body["holdings"]} == {"live", "stale", "suspect"}
-        assert len(c.get("/api/jobs").json()["jobs"]) == 2
+        assert len(c.get("/api/jobs").json()["jobs"]) == 3  # prices, backup, ceo_briefing
+        assert len(c.get("/api/agency").json()["agents"]) == 6
 
 
 def test_ledger_form_has_no_opening_position_and_defaults_to_buy():

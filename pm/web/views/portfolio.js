@@ -297,7 +297,7 @@ export function openHolding(symbol) {
         if (a.dataset.act === "trade") { close(); openTrade({ symbol }); }
         if (a.dataset.act === "ask") {
           sessionStorage.setItem("pm.ask", `How is ${symbol} doing in my portfolio, and should I hold, add or trim it?`);
-          close(); location.hash = "#agent";
+          close(); location.hash = "#agency/ask";
         }
         if (a.dataset.act === "alerts") { close(); location.hash = "#more/alerts"; }
       });

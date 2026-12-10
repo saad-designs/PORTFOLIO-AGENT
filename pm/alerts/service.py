@@ -104,6 +104,24 @@ class AlertService:
             log.warning("whatsapp alert failed: %s", exc)
             return False
 
+    async def _discord(self, event: AlertEvent) -> bool | None:
+        """Post to the owner's private Discord channel (webhook). None when not configured."""
+        url = getattr(self._settings, "discord_webhook_url", "")
+        if not url:
+            return None
+        icon = "🔴" if event.severity == "critical" else "🧠" if event.kind == "briefing" else "🔔"
+        try:
+            r = await self._http.post(url, json={
+                "username": "Portfolio Brain",
+                "content": f"{icon} **{event.title}**\n{event.body}"[:1990],
+                "allowed_mentions": {"parse": []},
+            }, timeout=10.0)
+            r.raise_for_status()
+            return True
+        except Exception as exc:  # noqa: BLE001 - never log the webhook URL (it is a secret)
+            log.warning("discord alert failed: %s", type(exc).__name__)
+            return False
+
     async def notify(self, event: AlertEvent) -> dict:
         """Record, then deliver once per dedupe key.
 
@@ -129,10 +147,13 @@ class AlertService:
             result = {"push_sent": 0, "whatsapp": False, "suppressed": True}
         else:
             push_sent = await self._push_all(event)
+            discord = await self._discord(event)
             whatsapp = False
-            if event.severity == "critical" or push_sent == 0:
+            if event.severity == "critical" or (push_sent == 0 and not discord):
                 whatsapp = await self._whatsapp(event)
             result = {"push_sent": push_sent, "whatsapp": whatsapp, "suppressed": False}
+            if discord is not None:
+                result["discord"] = discord
         result["recorded"] = recorded
         if recorded:
             try:

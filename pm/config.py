@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     whatsapp_bridge_url: str = "http://portfolio-agent:3000"
     alert_whatsapp_to: str = ""
     ingest_token: str = ""
+    discord_webhook_url: str = ""  # optional: every alert also posted to a private Discord channel
+    youtube_api_key: str = ""      # social agent (stage 4)
     git_sha: str = Field(default="dev", validation_alias="PM_GIT_SHA")
     backup_dir: str = "/backups"
 

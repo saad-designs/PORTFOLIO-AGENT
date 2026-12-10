@@ -40,6 +40,36 @@ class LastKnown:
         self.entries_at = at
 
 
+def make_ceo(deps):
+    """The CEO briefing, wired to the live portfolio view, watchlist and alert service."""
+    from pm.alerts.rules import AlertEvent
+    from pm.api.routes_portfolio import portfolio_view
+    from pm.brain.ceo import Ceo, CeoContext
+    from pm.brain.chat import build_context
+
+    async def context() -> CeoContext:
+        view = await portfolio_view(deps)
+        try:
+            jobs = await deps.repos.runs.latest_per_job()
+        except DB_ERRORS:
+            jobs = {}
+        text = build_context(view, {"prices": deps.engine.health(), "jobs": jobs}, deps.clock())
+        held = {h["symbol"] for h in view.get("holdings") or []}
+        try:
+            watch = await deps.repos.settings.get("watchlist", [])
+        except DB_ERRORS:
+            watch = []
+        return CeoContext(text, held, set(watch if isinstance(watch, list) else []))
+
+    async def notify(bid: int, headline: str, summary: str) -> None:
+        await deps.alert_service.notify(AlertEvent(
+            "briefing", "normal", f"briefing:{bid}", f"CEO briefing: {headline}",
+            (summary[:600] + "…") if len(summary) > 600 else summary))
+
+    return Ceo(deps.router, deps.repos.reports, deps.repos.knowledge, deps.repos.briefings,
+               context, notify)
+
+
 def make_networth_snapshot(repos: Repos) -> Callable[[object, dict], Awaitable[str]]:
     """End-of-day net-worth point for the chart. Skipped (not guessed) when a price is missing.
     Valued with the quote map the EOD job already date-checked."""

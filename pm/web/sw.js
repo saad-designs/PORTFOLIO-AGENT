@@ -1,8 +1,8 @@
 // Service worker: caches the app shell (never /api), shows push notifications.
-const CACHE = "pm-shell-v2";
+const CACHE = "pm-shell-v3";
 const SHELL = [
   "/", "/index.html", "/styles.css", "/app.js", "/api.js", "/fmt.js", "/timers.js",
-  "/dec.js", "/icons.js", "/ui.js", "/views/home.js", "/views/portfolio.js", "/views/agent.js",
+  "/dec.js", "/icons.js", "/ui.js", "/views/home.js", "/views/portfolio.js", "/views/agent.js", "/views/agency.js", "/views/inbox.js",
   "/views/activity.js", "/views/more.js", "/views/ledger.js", "/views/trade.js",
   "/manifest.webmanifest", "/icon-192.png", "/icon-512.png",
 ];

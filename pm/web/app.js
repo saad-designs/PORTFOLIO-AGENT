@@ -6,7 +6,7 @@ import { icon } from "./icons.js";
 import { applyPrivacy, closeSheet } from "./ui.js";
 import * as home from "./views/home.js";
 import * as portfolio from "./views/portfolio.js";
-import * as agent from "./views/agent.js";
+import * as agency from "./views/agency.js";
 import * as activity from "./views/activity.js";
 import * as more from "./views/more.js";
 
@@ -14,7 +14,7 @@ const root = document.getElementById("app");
 const TABS = [
   ["home", "Home", "home", home],
   ["holdings", "Holdings", "holdings", portfolio],
-  ["agent", "Agent", "agent", agent],
+  ["agency", "Agency", "agent", agency],
   ["activity", "Activity", "activity", activity],
   ["more", "More", "more", more],
 ];
@@ -76,6 +76,7 @@ onAuthRequired(() => { portfolio.reset(); showLogin(); });
 // ---------------------------------------------------------------- shell + router
 function parseHash() {
   let [tab, sub] = location.hash.replace(/^#/, "").split("/");
+  if (tab === "agent") { tab = "agency"; sub = "ask"; } // the chat moved under Agency
   tab = ALIASES[tab] || tab;
   return [TABS.some((t) => t[0] === tab) ? tab : "home", sub || ""];
 }

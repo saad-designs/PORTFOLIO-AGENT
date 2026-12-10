@@ -35,6 +35,9 @@ class Repos:
     alerts: Any
     push_subs: Any
     history: Any = None  # pm.store.repos.NetWorthRepo; None in tests that don't need it
+    reports: Any = None  # pm.store.repos.ReportRepo (agency)
+    knowledge: Any = None  # pm.store.repos.KnowledgeRepo
+    briefings: Any = None  # pm.store.repos.BriefingRepo
 
 
 @dataclass
